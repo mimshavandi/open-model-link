@@ -1,0 +1,958 @@
+openapi: 3.1.0
+info:
+  title: Open Model Link API
+  version: 0.1.0-draft
+  summary: The API a paired app uses to reach the models on a person's own computer.
+  description: |
+    v0.1 draft. Requests travel over an iroh QUIC connection, one HTTP/1.1
+    exchange per bidirectional stream (spec/02-transport.md). There is no API
+    key: the connection's authenticated app endpoint id selects the grant.
+    Where this file and the text in spec/ disagree, the text wins.
+  license:
+    name: Apache-2.0
+    identifier: Apache-2.0
+servers:
+  - url: oml://{host_endpoint_id}
+    description: A host reached over the Open Model Link transport.
+    variables:
+      host_endpoint_id:
+        default: '0000000000000000000000000000000000000000000000000000000000000000'
+        description: The host's Ed25519 public key, 64 lowercase hex characters.
+tags:
+  - name: pairing
+  - name: host
+  - name: chat
+  - name: audio
+  - name: images
+  - name: jobs
+paths:
+  /oml/v0/pair:
+    post:
+      tags: [pairing]
+      operationId: pair
+      summary: Send a pairing request with the offer's proof (spec/01-pairing.md §1.3).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PairRequest' }
+      responses:
+        '202':
+          description: Proof accepted; the offer is used up. Show the check phrase computed with nonce_h, then poll.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PairPending' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '413': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+  /oml/v0/pair/{pending_id}:
+    parameters:
+      - { name: pending_id, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [pairing]
+      operationId: getPairStatus
+      summary: The outcome of a pending pairing; asked with the same app key.
+      responses:
+        '200':
+          description: Current state.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PairStatus' }
+        default: { $ref: '#/components/responses/Error' }
+    delete:
+      tags: [pairing]
+      operationId: abandonPair
+      summary: The app abandons the pending pairing; the host removes it from its approval screen.
+      responses:
+        '204': { description: Abandoned. }
+        default: { $ref: '#/components/responses/Error' }
+  /oml/v0/host:
+    get:
+      tags: [host]
+      operationId: getHost
+      responses:
+        '200':
+          description: Host information.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HostInfo' }
+        default: { $ref: '#/components/responses/Error' }
+  /oml/v0/grant:
+    get:
+      tags: [host]
+      operationId: getGrant
+      responses:
+        '200':
+          description: This app's grant.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Grant' }
+        default: { $ref: '#/components/responses/Error' }
+    delete:
+      tags: [host]
+      operationId: endGrant
+      summary: The app ends its own grant (spec/01-pairing.md §1.6).
+      responses:
+        '204': { description: Ended. }
+        default: { $ref: '#/components/responses/Error' }
+  /oml/v0/grant/manifest:
+    post:
+      tags: [host]
+      operationId: updateManifest
+      summary: Send a new manifest. Narrowing applies at once; widening needs the user's consent.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Manifest' }
+      responses:
+        '200':
+          description: Only removals; applied at once. The updated grant.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Grant' }
+        '202':
+          description: Widening; the user is asked on the host. The grant's pending_manifest shows the state.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [pending_id]
+                properties:
+                  pending_id: { type: string }
+        '400': { $ref: '#/components/responses/Error' }
+        '403':
+          description: consent_required during the 24-hour cooldown after a refusal.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        default: { $ref: '#/components/responses/Error' }
+  /oml/v0/capabilities:
+    get:
+      tags: [host]
+      operationId: getCapabilities
+      responses:
+        '200':
+          description: Granted capabilities with their models and fit.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [capabilities]
+                properties:
+                  capabilities:
+                    type: array
+                    items: { $ref: '#/components/schemas/GrantedCapability' }
+        default: { $ref: '#/components/responses/Error' }
+  /oml/v0/queue:
+    get:
+      tags: [jobs]
+      operationId: getQueue
+      responses:
+        '200':
+          description: This app's own queued and running work.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/QueueState' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/models:
+    get:
+      tags: [host]
+      operationId: listModels
+      summary: OpenAI-shaped list of the models bound to this grant.
+      responses:
+        '200':
+          description: Model list.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [object, data]
+                properties:
+                  object: { const: list }
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, object]
+                      properties:
+                        id: { type: string }
+                        object: { const: model }
+                        created: { type: integer }
+                        owned_by: { type: string }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/chat/completions:
+    post:
+      tags: [chat]
+      operationId: createChatCompletion
+      summary: OpenAI-compatible subset (spec/04-api.md §4.5).
+      parameters:
+        - $ref: '#/components/parameters/Priority'
+        - $ref: '#/components/parameters/MaxWait'
+        - $ref: '#/components/parameters/QueueEvents'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChatCompletionRequest' }
+      responses:
+        '200':
+          description: A chat.completion object, or an event stream of chat.completion.chunk objects when stream is true.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChatCompletion' }
+            text/event-stream:
+              schema: { type: string }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/embeddings:
+    post:
+      tags: [chat]
+      operationId: createEmbeddings
+      parameters:
+        - $ref: '#/components/parameters/Priority'
+        - $ref: '#/components/parameters/MaxWait'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [model, input]
+              properties:
+                model: { type: string }
+                input:
+                  oneOf:
+                    - type: string
+                    - type: array
+                      items: { type: string }
+                encoding_format: { enum: [float, base64] }
+                dimensions: { type: integer, minimum: 1 }
+              additionalProperties: false
+      responses:
+        '200':
+          description: OpenAI-shaped embedding list.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [object, data, model]
+                properties:
+                  object: { const: list }
+                  model: { type: string }
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [object, index, embedding]
+                      properties:
+                        object: { const: embedding }
+                        index: { type: integer }
+                        embedding:
+                          oneOf:
+                            - type: array
+                              items: { type: number }
+                            - type: string
+                  usage: { $ref: '#/components/schemas/Usage' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/audio/transcriptions:
+    post:
+      tags: [audio]
+      operationId: createTranscription
+      parameters:
+        - $ref: '#/components/parameters/Priority'
+        - $ref: '#/components/parameters/MaxWait'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, model]
+              properties:
+                file: { type: string, contentMediaType: application/octet-stream }
+                model: { type: string }
+                language: { type: string }
+                prompt: { type: string }
+                response_format: { enum: [json, text, verbose_json, srt, vtt] }
+                temperature: { type: number, minimum: 0, maximum: 1 }
+                timestamp_granularities[]:
+                  type: array
+                  items: { enum: [segment, word] }
+                diarize: { type: boolean }
+      responses:
+        '200':
+          description: Transcript in the requested format.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [text]
+                properties:
+                  text: { type: string }
+                  language: { type: string }
+                  duration: { type: number }
+                  segments: { type: array, items: { type: object } }
+                  words: { type: array, items: { type: object } }
+            text/plain:
+              schema: { type: string }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/audio/speech:
+    post:
+      tags: [audio]
+      operationId: createSpeech
+      parameters:
+        - $ref: '#/components/parameters/Priority'
+        - $ref: '#/components/parameters/MaxWait'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [model, input, voice]
+              properties:
+                model: { type: string }
+                input: { type: string, minLength: 1 }
+                voice: { type: string, description: A host voice id or a cloned voice id from /oml/v0/voices. }
+                response_format: { type: string, default: wav }
+                speed: { type: number, minimum: 0.25, maximum: 4 }
+                stream: { type: boolean, default: false }
+                language: { type: string }
+              additionalProperties: false
+      responses:
+        '200':
+          description: The audio, streamed as produced when stream is true.
+          content:
+            audio/*:
+              schema: { type: string, contentMediaType: audio/* }
+        default: { $ref: '#/components/responses/Error' }
+  /oml/v0/voices:
+    get:
+      tags: [audio]
+      operationId: listVoices
+      responses:
+        '200':
+          description: Voices this grant has cloned.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [voices]
+                properties:
+                  voices:
+                    type: array
+                    items: { $ref: '#/components/schemas/Voice' }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      tags: [audio]
+      operationId: createVoice
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [model, name, reference]
+              properties:
+                model: { type: string }
+                name: { type: string, maxLength: 64 }
+                reference:
+                  type: array
+                  items: { type: string, contentMediaType: audio/* }
+                reference_text: { type: string }
+                consent:
+                  type: object
+                  description: Consent evidence the host asks for. Whether any is required by the spec is open (spec/08-open-questions.md Q3).
+      responses:
+        '201':
+          description: The new voice.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Voice' }
+        default: { $ref: '#/components/responses/Error' }
+  /oml/v0/voices/{voice_id}:
+    delete:
+      tags: [audio]
+      operationId: deleteVoice
+      parameters:
+        - { name: voice_id, in: path, required: true, schema: { type: string } }
+      responses:
+        '204': { description: Deleted with anything kept for it. }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/images/generations:
+    post:
+      tags: [images]
+      operationId: createImage
+      parameters:
+        - $ref: '#/components/parameters/Priority'
+        - $ref: '#/components/parameters/MaxWait'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [model, prompt]
+              properties:
+                model: { type: string }
+                prompt: { type: string }
+                n: { type: integer, minimum: 1, default: 1 }
+                size: { type: string, pattern: '^[0-9]+x[0-9]+$' }
+                response_format: { const: b64_json }
+              additionalProperties: false
+      responses:
+        '200':
+          description: Generated images.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [created, data]
+                properties:
+                  created: { type: integer }
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [b64_json]
+                      properties:
+                        b64_json: { type: string }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/images/edits:
+    post:
+      tags: [images]
+      operationId: editImage
+      summary: Only if the grant's image capability allows the edit operation.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [model, image, prompt]
+              properties:
+                model: { type: string }
+                image: { type: string, contentMediaType: image/* }
+                mask: { type: string, contentMediaType: image/png }
+                prompt: { type: string }
+                n: { type: integer, minimum: 1, default: 1 }
+                size: { type: string, pattern: '^[0-9]+x[0-9]+$' }
+                response_format: { const: b64_json }
+              additionalProperties: false
+      responses:
+        '200':
+          description: Edited images, in the same shape as /v1/images/generations.
+          content:
+            application/json:
+              schema: { type: object }
+        default: { $ref: '#/components/responses/Error' }
+  /oml/v0/jobs:
+    get:
+      tags: [jobs]
+      operationId: listJobs
+      responses:
+        '200':
+          description: This grant's jobs.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [jobs]
+                properties:
+                  jobs:
+                    type: array
+                    items: { $ref: '#/components/schemas/Job' }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      tags: [jobs]
+      operationId: createJob
+      parameters:
+        - $ref: '#/components/parameters/Priority'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/JobRequest' }
+      responses:
+        '202':
+          description: Accepted.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Job' }
+        default: { $ref: '#/components/responses/Error' }
+  /oml/v0/jobs/{job_id}:
+    parameters:
+      - { name: job_id, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [jobs]
+      operationId: getJob
+      responses:
+        '200':
+          description: The job.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Job' }
+        default: { $ref: '#/components/responses/Error' }
+    delete:
+      tags: [jobs]
+      operationId: deleteJob
+      summary: Cancel if needed and delete results.
+      responses:
+        '204': { description: Deleted. }
+        default: { $ref: '#/components/responses/Error' }
+  /oml/v0/jobs/{job_id}/cancel:
+    parameters:
+      - { name: job_id, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [jobs]
+      operationId: cancelJob
+      responses:
+        '200':
+          description: The job, now cancelled.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Job' }
+        default: { $ref: '#/components/responses/Error' }
+  /oml/v0/jobs/{job_id}/events:
+    parameters:
+      - { name: job_id, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [jobs]
+      operationId: jobEvents
+      summary: Server-sent events (state, segment, progress). Closing the stream does not cancel the job.
+      responses:
+        '200':
+          description: Event stream.
+          content:
+            text/event-stream:
+              schema: { type: string }
+        default: { $ref: '#/components/responses/Error' }
+  /oml/v0/jobs/{job_id}/segments/{key}:
+    parameters:
+      - { name: job_id, in: path, required: true, schema: { type: string } }
+      - { name: key, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9._-]{1,128}$' } }
+    get:
+      tags: [jobs]
+      operationId: getSegmentResult
+      responses:
+        '200':
+          description: The segment's result (audio, image or JSON).
+          content:
+            audio/*:
+              schema: { type: string, contentMediaType: audio/* }
+            image/*:
+              schema: { type: string, contentMediaType: image/* }
+            application/json:
+              schema: { type: object }
+        default: { $ref: '#/components/responses/Error' }
+components:
+  parameters:
+    Priority:
+      name: OML-Priority
+      in: header
+      required: false
+      description: A hint; the host decides (spec/05-jobs-and-queue.md §5.1).
+      schema: { enum: [interactive, background] }
+    MaxWait:
+      name: OML-Max-Wait
+      in: header
+      required: false
+      description: Milliseconds. If the estimated wait is longer, the host answers queue_busy at once.
+      schema: { type: integer, minimum: 0 }
+    QueueEvents:
+      name: OML-Queue-Events
+      in: header
+      required: false
+      description: '1 asks for queue feedback as SSE comment lines while a streamed request waits.'
+      schema: { const: '1' }
+  responses:
+    Error:
+      description: An error (spec/04-api.md §4.9).
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+  schemas:
+    EndpointId:
+      type: string
+      pattern: '^[0-9a-f]{64}$'
+    Manifest:
+      description: See schemas/manifest.schema.json.
+      $ref: 'manifest.schema.json'
+    PairPending:
+      type: object
+      required: [pending_id, nonce_h, expires_at]
+      properties:
+        pending_id: { type: string }
+        nonce_h:
+          type: string
+          pattern: '^[A-Za-z0-9_-]{22}$'
+          description: 16 random bytes, base64url without padding; input to the check phrase.
+        expires_at: { type: string, format: date-time }
+    PairStatus:
+      type: object
+      required: [state]
+      properties:
+        state: { enum: [pending, approved, refused, expired] }
+        grant: { $ref: '#/components/schemas/Grant' }
+    PairRequest:
+      type: object
+      additionalProperties: false
+      required: [manifest, proof]
+      properties:
+        manifest: { $ref: '#/components/schemas/Manifest' }
+        proof:
+          type: string
+          pattern: '^[A-Za-z0-9_-]{43}$'
+          description: base64url HMAC-SHA-256 proof of the offer's secret, without padding.
+    Limits:
+      type: object
+      required: [requests_per_minute, max_concurrent_requests, max_queued_jobs, max_job_segments, max_job_hours, long_jobs_window, run_on_battery]
+      properties:
+        requests_per_minute: { type: integer, minimum: 0 }
+        max_concurrent_requests: { type: integer, minimum: 0 }
+        max_queued_jobs: { type: integer, minimum: 0 }
+        max_job_segments: { type: integer, minimum: 0 }
+        max_job_hours: { type: number, minimum: 0 }
+        long_jobs_window:
+          oneOf:
+            - enum: [any_time, idle_only]
+            - type: object
+              description: A daily window in the host's local time.
+              required: [start, end]
+              properties:
+                start: { type: string, pattern: '^[0-2][0-9]:[0-5][0-9]$' }
+                end: { type: string, pattern: '^[0-2][0-9]:[0-5][0-9]$' }
+        run_on_battery: { type: boolean }
+    Grant:
+      type: object
+      required: [grant_id, app_id, host_id, manifest_digest, capabilities, limits, created_at]
+      properties:
+        grant_id: { type: string }
+        app_id: { $ref: '#/components/schemas/EndpointId' }
+        host_id: { $ref: '#/components/schemas/EndpointId' }
+        manifest_digest: { type: string, pattern: '^[0-9a-f]{64}$' }
+        capabilities:
+          type: array
+          items:
+            type: object
+            required: [id, type, models]
+            properties:
+              id: { type: string }
+              type: { type: string }
+              models: { type: array, items: { type: string } }
+        limits: { $ref: '#/components/schemas/Limits' }
+        created_at: { type: string, format: date-time }
+        expires_at: { type: [string, 'null'], format: date-time }
+        pending_manifest:
+          type: [object, 'null']
+          properties:
+            pending_id: { type: string }
+            manifest_digest: { type: string, pattern: '^[0-9a-f]{64}$' }
+            requested_at: { type: string, format: date-time }
+    HostInfo:
+      type: object
+      required: [name, implementation, versions, profiles, job_result_retention_seconds, max_request_bytes]
+      properties:
+        name: { type: string }
+        implementation:
+          type: object
+          required: [name, version]
+          properties:
+            name: { type: string }
+            version: { type: string }
+        versions: { type: array, items: { type: string }, examples: [['0.1']] }
+        profiles:
+          type: array
+          items: { enum: [core, chat, audio, jobs, media] }
+        relay:
+          type: [object, 'null']
+          properties:
+            url: { type: string, format: uri }
+            operator: { type: string }
+        max_request_bytes: { type: integer }
+        job_result_retention_seconds: { type: integer, minimum: 86400 }
+        long_jobs_paused_reason: { type: [string, 'null'] }
+    Fit:
+      type: object
+      required: [rating]
+      properties:
+        rating: { enum: [good, tight, too_large, unknown] }
+        memory_required_bytes: { type: integer }
+        memory_available_bytes: { type: integer }
+        speed:
+          type: object
+          properties:
+            tokens_per_second: { type: number }
+            realtime_factor: { type: number }
+        measured: { type: boolean }
+    GrantedCapability:
+      type: object
+      required: [id, type, models, status]
+      properties:
+        id: { type: string }
+        type: { type: string }
+        status: { enum: [ready, busy, unavailable, missing] }
+        host_link: { type: string, format: uri }
+        models:
+          type: array
+          items:
+            type: object
+            required: [id, runs_on, loaded, fit]
+            properties:
+              id: { type: string }
+              name: { type: string }
+              runs_on: { enum: [this_computer, elsewhere] }
+              loaded: { type: boolean }
+              fit: { $ref: '#/components/schemas/Fit' }
+              languages: { type: array, items: { type: string } }
+              context_tokens: { type: integer }
+              voices:
+                type: array
+                items:
+                  type: object
+                  required: [id]
+                  properties:
+                    id: { type: string }
+                    name: { type: string }
+                    languages: { type: array, items: { type: string } }
+              input_formats: { type: array, items: { type: string } }
+              output_formats: { type: array, items: { type: string } }
+    ChatMessage:
+      type: object
+      required: [role]
+      properties:
+        role: { enum: [system, developer, user, assistant, tool] }
+        content:
+          oneOf:
+            - type: string
+            - type: 'null'
+            - type: array
+              items:
+                oneOf:
+                  - type: object
+                    required: [type, text]
+                    properties:
+                      type: { const: text }
+                      text: { type: string }
+                  - type: object
+                    required: [type, image_url]
+                    properties:
+                      type: { const: image_url }
+                      image_url:
+                        type: object
+                        required: [url]
+                        properties:
+                          url: { type: string, pattern: '^data:' }
+        name: { type: string }
+        tool_calls: { type: array, items: { type: object } }
+        tool_call_id: { type: string }
+    ChatCompletionRequest:
+      type: object
+      required: [model, messages]
+      properties:
+        model: { type: string }
+        messages:
+          type: array
+          minItems: 1
+          items: { $ref: '#/components/schemas/ChatMessage' }
+        stream: { type: boolean }
+        stream_options:
+          type: object
+          properties:
+            include_usage: { type: boolean }
+        max_completion_tokens: { type: integer, minimum: 1 }
+        max_tokens: { type: integer, minimum: 1 }
+        temperature: { type: number, minimum: 0, maximum: 2 }
+        top_p: { type: number, minimum: 0, maximum: 1 }
+        stop:
+          oneOf:
+            - type: string
+            - type: array
+              items: { type: string }
+        seed: { type: integer }
+        presence_penalty: { type: number }
+        frequency_penalty: { type: number }
+        response_format:
+          type: object
+          required: [type]
+          properties:
+            type: { enum: [text, json_object, json_schema] }
+            json_schema: { type: object }
+        tools:
+          type: array
+          items:
+            type: object
+            required: [type, function]
+            properties:
+              type: { const: function }
+              function: { type: object }
+        tool_choice: {}
+        parallel_tool_calls: { type: boolean }
+        n: { const: 1 }
+        user: { type: string, description: Ignored. }
+        metadata: { type: object, description: Ignored. }
+        store: { type: boolean, description: Ignored; the host never stores a request because of it. }
+      additionalProperties: false
+    ChatCompletion:
+      type: object
+      required: [id, object, created, model, choices]
+      properties:
+        id: { type: string }
+        object: { const: chat.completion }
+        created: { type: integer }
+        model: { type: string }
+        choices:
+          type: array
+          items:
+            type: object
+            required: [index, message, finish_reason]
+            properties:
+              index: { type: integer }
+              message: { $ref: '#/components/schemas/ChatMessage' }
+              finish_reason: { enum: [stop, length, tool_calls, content_filter] }
+        usage: { $ref: '#/components/schemas/Usage' }
+    Usage:
+      type: object
+      properties:
+        prompt_tokens: { type: integer }
+        completion_tokens: { type: integer }
+        total_tokens: { type: integer }
+    Voice:
+      type: object
+      required: [id, name, model, created_at]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        model: { type: string }
+        created_at: { type: string, format: date-time }
+    JobRequest:
+      type: object
+      required: [capability, kind, segments]
+      properties:
+        capability: { type: string }
+        model: { type: string }
+        kind: { enum: [speech, transcription, chat, image, music] }
+        title: { type: string, maxLength: 200 }
+        segments:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [key, input]
+            properties:
+              key: { type: string, pattern: '^[A-Za-z0-9._-]{1,128}$' }
+              input: { type: object }
+        output:
+          type: object
+          properties:
+            format: { type: string }
+        options:
+          type: object
+          properties:
+            background: { type: boolean }
+          additionalProperties: false
+      additionalProperties: false
+    Estimate:
+      type: [object, 'null']
+      properties:
+        start_ms: { type: [integer, 'null'] }
+        finish_ms: { type: [integer, 'null'] }
+        basis: { enum: [measured, rough, null] }
+    Job:
+      type: object
+      required: [id, state, created_at, progress]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        state: { enum: [queued, running, paused, completed, failed, cancelled] }
+        paused_reason: { $ref: '#/components/schemas/PausedReason' }
+        cancelled_by: { enum: [app, user, null] }
+        created_at: { type: string, format: date-time }
+        ended_at: { type: [string, 'null'], format: date-time }
+        progress:
+          type: object
+          required: [segments_total, segments_done]
+          properties:
+            segments_total: { type: integer }
+            segments_done: { type: integer }
+            fraction: { type: number, minimum: 0, maximum: 1 }
+        estimate: { $ref: '#/components/schemas/Estimate' }
+        error: { $ref: '#/components/schemas/ErrorBody' }
+        segments:
+          type: array
+          items:
+            type: object
+            required: [key, state]
+            properties:
+              key: { type: string }
+              state: { enum: [queued, running, done, failed, skipped] }
+              result: { type: string, description: Path of the result. }
+              error: { $ref: '#/components/schemas/ErrorBody' }
+    QueueState:
+      type: object
+      required: [items, host_state]
+      properties:
+        host_state: { enum: [idle, busy, paused] }
+        items:
+          type: array
+          items:
+            type: object
+            required: [kind, id, position, estimated_wait_ms]
+            properties:
+              kind: { enum: [request, job] }
+              id: { type: string }
+              position: { type: integer, minimum: 0 }
+              estimated_wait_ms: { type: [integer, 'null'] }
+              basis: { enum: [measured, rough, null] }
+              paused_reason: { $ref: '#/components/schemas/PausedReason' }
+    PausedReason:
+      enum: [on_battery, user, scheduled, host_busy, host_offline_resumed, null]
+    ErrorBody:
+      type: object
+      required: [type, message]
+      properties:
+        type:
+          enum:
+            - invalid_request
+            - manifest_invalid
+            - unsupported_parameter
+            - pairing_failed
+            - offer_used
+            - grant_revoked
+            - outside_grant
+            - consent_required
+            - capability_missing
+            - model_unavailable
+            - rate_limited
+            - queue_busy
+            - queue_full
+            - payload_too_large
+            - job_not_found
+            - cancelled
+            - internal
+        code: { type: [string, 'null'] }
+        message: { type: string }
+        param: { type: [string, 'null'] }
+        oml:
+          type: object
+          properties:
+            capability:
+              type: object
+              properties:
+                id: { type: string }
+                type: { type: string }
+            host_link: { type: string, format: uri }
+            reason: { type: string }
+            limit: { type: string }
+            retry_after_ms: { type: integer }
+            position: { type: integer }
+            estimated_wait_ms: { type: [integer, 'null'] }
+            max_bytes: { type: integer }
+            cancelled_by: { enum: [app, user] }
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error: { $ref: '#/components/schemas/ErrorBody' }

@@ -1,0 +1,34 @@
+# 7. Conformance
+
+> **Status: v0.1 draft.** A draft can't be conformed to in a lasting way: an implementation can say it implements "Open Model Link v0.1 draft" and should expect changes before 1.0.
+
+## 7.1 Profiles
+
+An implementation claims one role (host or app) and one or more profiles.
+
+| Profile | Host must | App must |
+|---|---|---|
+| **Core** (required) | Pairing ([01](01-pairing.md)) with offer, proof, check phrase, approval screen and grant; revocation; the transport ([02](02-transport.md)) including the same-network path with no relay or outside server; manifest checks on every request ([03](03-manifest.md)); `GET /oml/v0/host`, `/grant`, `/capabilities`, `/v1/models`, `/oml/v0/queue`; the error types in [04-api.md §4.9](04-api.md#49-errors); the security rules in [06](06-security-and-privacy.md); at least one capability type. | Pair with an offer scanned or pasted into the app; confirm the host with the user before connecting; show the check phrase only after the host's nonce arrives; keep its key device-only; follow the rules on outside services ([02-transport.md §2.5](02-transport.md#25-rules-on-outside-services-for-both-roles)); send no 0-RTT data; send a manifest; handle `capability_missing`, `outside_grant`, `consent_required`, `grant_revoked`, `rate_limited` and `queue_busy` with a message to the person. |
+| **Chat** | `chat` (and optionally `vision`, `embeddings`) per [04-api.md §4.5–4.6](04-api.md#45-chat-openai-compatible-subset), including streaming. | |
+| **Audio** | At least one of `speech-to-text`, `text-to-speech`, `voice-clone` per [04-api.md §4.7](04-api.md#47-audio). | |
+| **Jobs** | `long-render` per [05-jobs-and-queue.md](05-jobs-and-queue.md): segments saved before `done`, cancel, events, results with stated retention, estimates marked `measured` or `rough` (`null` when unknown), per-app limits. | Tolerate disconnects and fetch results later; handle `paused` states. |
+| **Media** | `image` and/or `music`. | |
+
+A host lists the profiles it implements in `GET /oml/v0/host`.
+
+## 7.2 Requirements that are easy to miss
+
+A conforming host:
+
+1. works end to end on a local network with relays and outside address lookup turned off, and uses neither, nor router port mapping, unless the user turned them on;
+2. never downloads or enables a model because an app asked;
+3. shows only matching models at pairing, and never a `too_large` one;
+4. refuses unknown request fields with `unsupported_parameter` instead of ignoring them;
+5. answers `queue_busy` at once when its wait estimate exceeds `OML-Max-Wait`;
+6. sends `null`, not a made-up number, when it has no wait estimate;
+7. deletes an app's results and voices when its grant ends;
+8. keeps the user's own data out of every app's reach.
+
+## 7.3 Test suite
+
+A conformance test suite is planned (see the roadmap in the [README](../README.md#roadmap)). Until it exists, conformance is self-declared.
