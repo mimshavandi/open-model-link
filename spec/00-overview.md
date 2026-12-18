@@ -4,7 +4,7 @@
 
 ## 0.1 What Open Model Link is
 
-Open Model Link (OML) is a protocol that lets an application on a phone, tablet or computer **use AI models that run on a person's own computer**. The person pairs the app with the runtime that hosts their models, approves what the app may use, and can take that approval back at any time.
+Open Model Link (OML) is a protocol that **connects phones and other devices to inference engines over Wi-Fi or the internet**. It lets an application on a phone, tablet or computer use AI models that run on a person's own computer. The person pairs the app with the runtime that hosts their models, approves what the app may use, and can take that approval back at any time.
 
 It exists because:
 
@@ -23,7 +23,7 @@ The protocol has two roles, app and host. The user is the person both serve.
 | Role | What it is | Examples |
 |---|---|---|
 | **Host** | A runtime on the user's computer that runs models and accepts paired apps. | A desktop AI app or model server, or an adapter in front of one. |
-| **App** | An application, on any device, that uses the host's models through a grant. | A chat or voice app on a phone; a writing tool on a laptop. |
+| **App** | An application, on any device, that uses the host's models through a grant. | A chat app on a phone; a writing tool on a laptop. |
 | **User** (not a protocol role) | The person who owns the host and approves each app. | |
 
 One host serves many apps. One app may pair with several hosts; each pairing is separate.
@@ -37,7 +37,7 @@ One host serves many apps. One app may pair with several hosts; each pairing is 
 | **Pairing offer** | A one-time code the host shows as a QR code or a link, holding the host's endpoint id, how to reach it, and a one-time secret ([01-pairing.md](01-pairing.md)). |
 | **Check phrase** | A short code both sides show during pairing, so the user can confirm they are pairing the app they expect. |
 | **Manifest** | The app's self-declared list of what it needs: capabilities and their constraints ([03-manifest.md](03-manifest.md)). |
-| **Capability** | A kind of model function, such as `chat` or `text-to-speech`, with constraints. |
+| **Capability** | A kind of model function, such as `chat` or `embeddings`, with constraints. |
 | **Grant** | The host's record of what the user approved for one app install: which capabilities, bound to which models, with which limits. |
 | **Job** | A long-running piece of work, split into segments, with progress, cancel and results ([05-jobs-and-queue.md](05-jobs-and-queue.md)). |
 | **Segment** | One independently rendered and saved part of a job. |
@@ -55,13 +55,13 @@ One host serves many apps. One app may pair with several hosts; each pairing is 
 ```
   App (phone, laptop)                         Host (user's computer)
   ───────────────────                         ──────────────────────
-  1. scans QR / opens link  ─── pairing ───▶  shows offer, check phrase,
+  1. scans QR / pastes offer ── pairing ───▶  shows offer, check phrase,
      sends manifest                           asks the user to approve
                             ◀── grant ──────  capabilities bound to models
 
   2. API requests           ══ iroh/QUIC ══▶  queue ─▶ models
      (OpenAI-style chat,       direct on the       (per-app limits,
-      audio, jobs)             same network,        fair turns)
+      embeddings, jobs)        same network,        fair turns)
                                or via an
                                optional relay
 ```
@@ -80,6 +80,6 @@ The key words MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, RE
 
 ## 0.7 Related work
 
-- **OpenAI-compatible HTTP APIs**, offered by many local runtimes, are the model for the chat subset in [04-api.md](04-api.md). OML adds pairing, per-app grants, audio, discovery with a model's fit, and jobs.
+- **OpenAI-compatible HTTP APIs**, offered by many local runtimes, are the model for the chat subset in [04-api.md](04-api.md). OML adds pairing, per-app grants, discovery with a model's fit, jobs, and capabilities beyond chat.
 - **Model Context Protocol** and **Agent2Agent** are open protocols for connecting models to tools and agents to agents. OML is narrower: it connects an app to a person's own models, with that person's consent per app.
 - **iroh** ([n0-computer/iroh](https://github.com/n0-computer/iroh), MIT OR Apache-2.0) is the transport ([02-transport.md](02-transport.md)).

@@ -118,12 +118,12 @@ Remote image URLs (`http:` or `https:`) are refused with `unsupported_parameter`
 - `response_format` is a media type from the capability's `output_formats`, or one of OpenAI's short names (`wav`, `mp3`, `opus`, `flac`, `aac`, `pcm`) where the host supports it. Hosts MUST support `wav`, and it is the default (unlike OpenAI's API, where the default is `mp3`).
 - Text longer than the host's limit for one request fails with `payload_too_large`; long text belongs in a job ([05-jobs-and-queue.md](05-jobs-and-queue.md)).
 
-**Voices (voice-clone).** `POST /oml/v0/voices` takes `multipart/form-data` with `model`, `name`, one or more `reference` audio files, an optional `reference_text`, and an optional `consent` part (JSON) that carries whatever consent evidence the host asks for. The `consent` part is a v0.1 placeholder; its contents depend on [Q3](08-open-questions.md#q3-voice-clone-consent). It returns a voice id usable in `POST /v1/audio/speech`.
+**Voices (voice-clone).** `POST /oml/v0/voices` takes `multipart/form-data` with `model`, `name`, one or more `reference` audio files, an optional `reference_text`, and an optional `consent` part (JSON) that carries whatever consent evidence the host asks for. The `consent` part is a v0.1 placeholder; its contents depend on [Q3](08-open-questions.md#q3-audio-profile-consent-rules-for-voice-cloning). It returns a voice id usable in `POST /v1/audio/speech`.
 
 - A cloned voice belongs to the grant that made it. No other app can list or use it, and it is deleted when the grant ends ([01-pairing.md §1.6](01-pairing.md#16-revoking-and-ending-a-grant)).
 - The host MUST NOT keep the reference audio after the voice is made unless the model needs it to speak, and MUST delete it with the voice.
 - `DELETE /oml/v0/voices/{voice_id}` deletes the voice and anything kept for it.
-- Whether the spec should require proof that the voice is the user's own, or audio watermarking, is open ([08-open-questions.md, Q3](08-open-questions.md#q3-voice-clone-consent)). In v0.1 a host MAY refuse a voice with `consent_required` and say in `message` what it needs.
+- Whether the spec should require proof that the voice is the user's own, or audio watermarking, is open ([08-open-questions.md, Q3](08-open-questions.md#q3-audio-profile-consent-rules-for-voice-cloning)). In v0.1 a host MAY refuse a voice with `consent_required` and say in `message` what it needs.
 
 ## 4.8 Images
 

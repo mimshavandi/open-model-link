@@ -13,3 +13,4 @@ First public draft:
 - jobs and queue semantics;
 - security and privacy, conformance profiles and open questions;
 - JSON Schema for the manifest and an OpenAPI 3.1 description of the API.
+- the overview and README define OML as a protocol that connects phones and other devices to inference engines over Wi-Fi or the internet; open question Q3 is grouped as capability-specific (audio profile), keeping its number.
