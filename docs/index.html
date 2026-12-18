@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Open Model Link: connect phones to inference engines</title>
+<meta name="description" content="Open Model Link is a protocol that connects phones and other devices to inference engines over Wi-Fi or the internet. v0.1 draft, Apache-2.0.">
+<meta name="color-scheme" content="light dark">
+<style>
+  :root {
+    --bg: #ffffff;
+    --fg: #1a1c1e;
+    --muted: #4a4f55;
+    --line: #c9ced4;
+    --panel: #f3f5f7;
+    --accent: #0b57a4;
+    --accent-fg: #ffffff;
+    --status-bg: #fff4d6;
+    --status-fg: #4a3500;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #121417;
+      --fg: #e8eaed;
+      --muted: #b4b9bf;
+      --line: #3b4148;
+      --panel: #1c2024;
+      --accent: #8cc4ff;
+      --accent-fg: #0a1a2b;
+      --status-bg: #3a2f10;
+      --status-fg: #ffe7a6;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font: 1.0625rem/1.6 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  }
+  .wrap { max-width: 46rem; margin: 0 auto; padding: 1.5rem 1.25rem 3rem; }
+  a { color: var(--accent); text-underline-offset: 0.15em; }
+  a:focus-visible, .button:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
+  .skip { position: absolute; left: -999px; }
+  .skip:focus { left: 1rem; top: 1rem; background: var(--bg); padding: 0.5rem 0.75rem; }
+  header { padding: 1.5rem 0 0.5rem; }
+  .name { font-weight: 700; font-size: 1.05rem; letter-spacing: 0.01em; margin: 0; }
+  h1 { font-size: clamp(1.6rem, 5vw, 2.3rem); line-height: 1.25; margin: 0.75rem 0 1rem; }
+  h2 { font-size: 1.3rem; margin: 2.5rem 0 0.75rem; }
+  .status {
+    display: inline-block;
+    background: var(--status-bg);
+    color: var(--status-fg);
+    border-radius: 6px;
+    padding: 0.35rem 0.7rem;
+    font-size: 0.95rem;
+    font-weight: 600;
+  }
+  .actions { display: flex; flex-wrap: wrap; gap: 0.75rem; margin: 1.5rem 0 0.5rem; }
+  .button {
+    display: inline-block;
+    padding: 0.6rem 1rem;
+    border-radius: 6px;
+    border: 2px solid var(--accent);
+    text-decoration: none;
+    font-weight: 600;
+  }
+  .button.primary { background: var(--accent); color: var(--accent-fg); }
+  ul.why { padding-left: 1.2rem; }
+  ul.why li { margin: 0.5rem 0; }
+  figure { margin: 1rem 0 0; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 1rem; }
+  figure svg { width: 100%; height: auto; display: block; }
+  figure svg.narrow { display: none; max-width: 22rem; margin: 0 auto; }
+  .svg-title.n { font-size: 20px; }
+  .svg-text.n, .svg-label.n { font-size: 17px; }
+  @media (max-width: 720px) {
+    figure svg.wide { display: none; }
+    figure svg.narrow { display: block; }
+  }
+  figcaption { color: var(--muted); font-size: 0.95rem; margin-top: 0.75rem; }
+  .svg-box { fill: var(--bg); stroke: var(--line); stroke-width: 2; }
+  .svg-title { fill: var(--fg); font: 700 15px system-ui, sans-serif; }
+  .svg-text { fill: var(--muted); font: 13px system-ui, sans-serif; }
+  .svg-line { stroke: var(--accent); stroke-width: 2.5; fill: none; }
+  .svg-head { fill: var(--accent); }
+  .svg-label { fill: var(--fg); font: 600 13px system-ui, sans-serif; }
+  ol.steps li { margin: 0.4rem 0; }
+  ul.links { list-style: none; padding: 0; }
+  ul.links li { margin: 0.6rem 0; }
+  footer { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid var(--line); color: var(--muted); font-size: 0.95rem; }
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<div class="wrap">
+  <header>
+    <p class="name">Open Model Link</p>
+  </header>
+  <main id="main">
+    <h1>A protocol that connects phones and other devices to inference engines over Wi-Fi or the internet.</h1>
+    <p>An app on your phone, tablet or laptop pairs with the inference engine on your own computer. You approve what the app may use, and you can take that approval back at any time.</p>
+    <p class="status" role="note">Status: v0.1 draft. Nothing implements it yet, and it will change.</p>
+    <div class="actions">
+      <a class="button primary" href="https://github.com/mimshavandi/open-model-link/tree/main/spec">Read the specification</a>
+      <a class="button" href="https://github.com/mimshavandi/open-model-link/issues?q=is%3Aissue+label%3Arfc">Comment on the open questions (RFC issues)</a>
+    </div>
+
+    <h2>Why</h2>
+    <ul class="why">
+      <li><strong>Bigger models than a phone can run.</strong> A desktop or home server can run larger models than a phone. Open Model Link lets the phone use them at home, and away from home through an optional relay.</li>
+      <li><strong>Every capability, one way.</strong> Chat, embeddings, vision, speech, images and long jobs all use the same pairing, permissions and transport.</li>
+      <li><strong>Your models, in any app that supports the protocol.</strong> If you already run models at home, apps from anyone can use them, not only apps from your runtime's vendor.</li>
+      <li><strong>One integration for app developers.</strong> Support "use the models on your own computer" once, instead of once per runtime.</li>
+      <li><strong>Consent per app.</strong> Each app gets its own grant, limited to the capabilities it declared and the models you picked. The grant gives it no access to your chats, memory, files or keys.</li>
+    </ul>
+
+    <h2>How it works</h2>
+    <figure>
+      <svg class="wide" viewBox="0 0 680 250" role="img" aria-labelledby="diagram-title" aria-describedby="diagram-desc">
+        <title id="diagram-title">Pairing and requests</title>
+        <desc id="diagram-desc">On the left, an app on a phone or laptop with a manifest listing chat and embeddings. On the right, the host: the inference engine on your computer. Arrow 1, pairing: the app scans a QR code, both screens show a check phrase, and you approve the app and pick its models. Arrow 2, requests: the app sends requests over QUIC, dialled by key, directly on the same network or through an optional relay. The host queues them to your models with per-app limits.</desc>
+        <defs>
+          <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path class="svg-head" d="M0,0 L10,5 L0,10 z"/>
+          </marker>
+        </defs>
+        <rect class="svg-box" x="10" y="30" width="200" height="210" rx="10"/>
+        <text class="svg-title" x="28" y="62">App</text>
+        <text class="svg-text" x="28" y="84">phone, tablet or laptop</text>
+        <text class="svg-text" x="28" y="122">manifest:</text>
+        <text class="svg-text" x="40" y="144">• chat</text>
+        <text class="svg-text" x="40" y="166">• embeddings</text>
+
+        <rect class="svg-box" x="470" y="30" width="200" height="210" rx="10"/>
+        <text class="svg-title" x="488" y="62">Host</text>
+        <text class="svg-text" x="488" y="84">inference engine on</text>
+        <text class="svg-text" x="488" y="102">your computer</text>
+        <text class="svg-text" x="488" y="140">you approve the app</text>
+        <text class="svg-text" x="488" y="158">and pick its models</text>
+        <text class="svg-text" x="488" y="196">queue → your models</text>
+        <text class="svg-text" x="488" y="214">per-app limits</text>
+
+        <path class="svg-line" d="M215,105 L465,105" marker-end="url(#arrow)"/>
+        <text class="svg-label" x="235" y="92">1. pair: scan a QR code</text>
+        <text class="svg-text" x="235" y="128">check phrase on both screens</text>
+
+        <path class="svg-line" d="M215,185 L465,185" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+        <text class="svg-label" x="235" y="172">2. requests over QUIC</text>
+        <text class="svg-text" x="235" y="208">dialled by key; direct on the same</text>
+        <text class="svg-text" x="235" y="226">network, or through an optional relay</text>
+      </svg>
+      <svg class="narrow" viewBox="0 0 340 560" role="img" aria-labelledby="diagram-title-n" aria-describedby="diagram-desc-n">
+        <title id="diagram-title-n">Pairing and requests</title>
+        <desc id="diagram-desc-n">At the top, an app on a phone or laptop with a manifest listing chat and embeddings. At the bottom, the host: the inference engine on your computer. Step 1, pairing: the app scans a QR code, both screens show a check phrase, and you approve the app and pick its models. Step 2, requests: the app sends requests over QUIC, dialled by key, directly on the same network or through an optional relay. The host queues them to your models with per-app limits.</desc>
+        <defs>
+          <marker id="arrow-n" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path class="svg-head" d="M0,0 L10,5 L0,10 z"/>
+          </marker>
+        </defs>
+        <rect class="svg-box" x="10" y="10" width="320" height="110" rx="10"/>
+        <text class="svg-title n" x="28" y="42">App</text>
+        <text class="svg-text n" x="28" y="68">phone, tablet or laptop</text>
+        <text class="svg-text n" x="28" y="98">manifest: chat, embeddings</text>
+
+        <path class="svg-line" d="M40,132 L40,238" marker-end="url(#arrow-n)"/>
+        <text class="svg-label n" x="66" y="168">1. pair: scan a QR code</text>
+        <text class="svg-text n" x="66" y="194">check phrase on both screens</text>
+
+        <path class="svg-line" d="M40,256 L40,384" marker-start="url(#arrow-n)" marker-end="url(#arrow-n)"/>
+        <text class="svg-label n" x="66" y="290">2. requests over QUIC</text>
+        <text class="svg-text n" x="66" y="316">dialled by key; direct on the</text>
+        <text class="svg-text n" x="66" y="340">same network, or through</text>
+        <text class="svg-text n" x="66" y="364">an optional relay</text>
+
+        <rect class="svg-box" x="10" y="396" width="320" height="150" rx="10"/>
+        <text class="svg-title n" x="28" y="428">Host</text>
+        <text class="svg-text n" x="28" y="454">inference engine on your computer</text>
+        <text class="svg-text n" x="28" y="486">you approve the app and</text>
+        <text class="svg-text n" x="28" y="508">pick its models</text>
+        <text class="svg-text n" x="28" y="532">queue → models, per-app limits</text>
+      </svg>
+      <figcaption>Pairing creates a grant. After that, every request is checked against it.</figcaption>
+    </figure>
+    <ol class="steps">
+      <li><strong>Pair.</strong> Scan a QR code shown by the host, compare a short check phrase on both screens, and approve the app's capabilities and models. Pairing needs no account.</li>
+      <li><strong>Use.</strong> The app sends requests to your computer: an OpenAI-compatible chat subset, embeddings, and other capabilities the app declared. On the same network no outside server is needed. Away from home, an optional relay forwards the encrypted traffic; a relay can see metadata (who connects, when and how much), and the host must tell you which relay it uses.</li>
+      <li><strong>Revoke.</strong> Take the app's grant back at any time.</li>
+    </ol>
+
+    <h2>Get involved</h2>
+    <ul class="links" role="list">
+      <li><a href="https://github.com/mimshavandi/open-model-link/tree/main/spec">Specification</a>: overview, pairing, transport, manifest, API, jobs and queue, security, conformance.</li>
+      <li><a href="https://github.com/mimshavandi/open-model-link/releases">Releases</a> and the <a href="https://github.com/mimshavandi/open-model-link/blob/main/CHANGELOG.md">changelog</a> for the v0.1 draft.</li>
+      <li><a href="https://github.com/mimshavandi/open-model-link/issues?q=is%3Aissue+label%3Arfc">Open questions</a>: six of them, each with its own issue.</li>
+      <li><a href="https://github.com/mimshavandi/open-model-link/blob/main/CONTRIBUTING.md">Contributing</a>: gaps, ambiguities and implementation reports are the most useful help now.</li>
+    </ul>
+  </main>
+  <footer>
+    <p>Open Model Link is vendor-neutral and licensed under <a href="https://github.com/mimshavandi/open-model-link/blob/main/LICENSE">Apache-2.0</a>. It has one maintainer today, who also builds Almend, the first planned host; the intent is to move the specification to a neutral foundation once there are other implementers (see the <a href="https://github.com/mimshavandi/open-model-link/blob/main/GOVERNANCE.md">governance document</a>).</p>
+  </footer>
+</div>
+</body>
+</html>
