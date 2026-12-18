@@ -1,0 +1,30 @@
+name: Spec change
+description: Point out a gap, ambiguity or contradiction, or propose a change to the specification.
+labels: ["spec-change"]
+body:
+  - type: input
+    id: section
+    attributes:
+      label: Section
+      description: The file and section, for example spec/04-api.md §4.4.
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What is missing, unclear or wrong, and why it matters to an app or a host.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+      description: The change you suggest. Use the requirement words (MUST, SHOULD, MAY) only as defined in spec/00-overview.md §0.6.
+  - type: dropdown
+    id: breaking
+    attributes:
+      label: Would this break existing apps or hosts?
+      options: ["No", "Yes", "Not sure"]
+    validations:
+      required: true
