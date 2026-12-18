@@ -57,7 +57,8 @@ def test_queue_shows_own_waiting_request(primary, other, chat_cap, controls, hel
     state = primary.get_ok("/oml/v0/queue")
     assert_valid_component("QueueState", state)
     assert isinstance(item["position"], int) and item["position"] >= 0
-    assert isinstance(item["estimated_wait_ms"], int), "the host has an estimate, so it should report it"
+    wait = item["estimated_wait_ms"]
+    assert wait is None or isinstance(wait, int), "§5.3: estimated_wait_ms is an integer or null"
     other_state = other.get_ok("/oml/v0/queue")
     assert_valid_component("QueueState", other_state)
     assert other_state["items"] == [], "§5.3: an app must not see another app's queued work"

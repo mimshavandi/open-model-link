@@ -5,11 +5,14 @@ suite in conformance/tests has something to run against in its own CI. It has
 no pairing, no iroh transport, no real models, no persistence and no real
 queue. Do not use it as a reference for how a host should be built.
 
+It is not a host, and real apps must never be able to reach it. Anyone on
+the same computer can claim to be any app by setting `OML-Test-App`.
+
 What it does:
 
-- serves the loopback test binding only: plain HTTP/1.1 on a loopback
-  address, the calling app's endpoint id in the `OML-Test-App` header, and it
-  refuses to start without `--test-mode`;
+- serves the loopback test binding only: plain HTTP/1.1 on 127.0.0.1 or ::1,
+  the calling app's endpoint id in the `OML-Test-App` header, and it refuses
+  to start without `--test-mode`;
 - loads its grants from a grants fixture (conformance/fixtures/grants.json);
 - answers the Core endpoints and the Chat endpoints (chat completions,
   streaming, embeddings) with spec-shaped responses and errors;
@@ -29,9 +32,9 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
-import ipaddress
 import itertools
 import json
+import socket
 import struct
 import sys
 import threading
@@ -43,6 +46,7 @@ from urllib.parse import urlsplit
 TEST_APP_HEADER = "OML-Test-App"
 HOST_ID = hashlib.sha256(b"oml-conformance-stub-host").hexdigest()  # made up, not a real key
 MAX_REQUEST_BYTES = 1024 * 1024
+MAX_DRAIN_BYTES = 16 * 1024 * 1024
 EMBED_DIM = 8
 QUEUE_WAIT_LIMIT_S = 60.0
 
@@ -88,7 +92,12 @@ EMBED_FIELDS = {"model", "input", "encoding_format", "dimensions"}
 
 def canonical_json(value: Any) -> str:
     """JCS (RFC 8785) for the simple manifests in the fixture: ASCII keys,
-    integers, and floats whose repr matches ECMAScript. Not a general JCS."""
+    integers, and floats whose repr matches ECMAScript. Not a general JCS.
+
+    The suite checks the digest with its own, fuller implementation in
+    oml_conformance/jcs.py. The stub keeps a separate one on purpose, so that
+    one bug in a shared helper can't hide itself, and so the stub stays
+    standard-library only."""
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
@@ -154,12 +163,8 @@ class State:
 
 
 def _is_loopback(host: str) -> bool:
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
+    """Only the loopback IP literals, as in oml_conformance/loopback.py."""
+    return host in ("127.0.0.1", "::1")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -190,8 +195,8 @@ class Handler(BaseHTTPRequestHandler):
         self._dispatch("PATCH")
 
     def _allowed_hosts(self) -> set[str]:
-        port = self.server.server_address[1]
-        return {f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"}
+        host, port = self.server.server_address[:2]
+        return {f"[{host}]:{port}" if ":" in host else f"{host}:{port}"}
 
     def _dispatch(self, method: str) -> None:
         self.close_connection = True
@@ -224,13 +229,14 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError("invalid_request", "This stub needs Content-Length on request bodies.")
         if length is None:
             return b""
-        try:
-            n = int(length)
-        except ValueError:
-            raise ApiError("invalid_request", "Content-Length is not a number.") from None
+        if not length.isdigit():  # also refuses negative values
+            raise ApiError("invalid_request", "Content-Length is not a non-negative number.")
+        n = int(length)
         if n > MAX_REQUEST_BYTES:
-            remaining = n
-            while remaining > 0:  # drain, so the client can read the answer
+            # Drain a bounded amount, so the client can read the answer. Past
+            # MAX_DRAIN_BYTES the stub answers and closes without reading.
+            remaining = n if n <= MAX_DRAIN_BYTES else 0
+            while remaining > 0:
                 chunk = self.rfile.read(min(remaining, 65536))
                 if not chunk:
                     break
@@ -651,15 +657,20 @@ class Handler(BaseHTTPRequestHandler):
         )
 
 
+class _ThreadingHTTPServer6(ThreadingHTTPServer):
+    address_family = socket.AF_INET6
+
+
 def make_server(fixture_path: str, port: int = 0, bind: str = "127.0.0.1", verbose: bool = False) -> ThreadingHTTPServer:
     if not _is_loopback(bind):
-        raise SystemExit("the stub host binds only to a loopback address")
+        raise SystemExit("the stub host binds only to 127.0.0.1 or ::1")
     with open(fixture_path, encoding="utf-8") as f:
         fixture = json.load(f)
     if fixture.get("format") != "oml-conformance-grants/0.1":
         raise SystemExit(f"{fixture_path}: not a grants fixture (format oml-conformance-grants/0.1)")
     handler = type("BoundHandler", (Handler,), {"state": State(fixture), "verbose": verbose})
-    server = ThreadingHTTPServer((bind, port), handler)
+    server_cls = _ThreadingHTTPServer6 if ":" in bind else ThreadingHTTPServer
+    server = server_cls((bind, port), handler)
     server.daemon_threads = True
     return server
 
@@ -676,14 +687,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--test-mode", action="store_true", help="required: confirms this runs only for testing")
     p.add_argument("--grants", required=True, help="grants fixture file")
     p.add_argument("--port", type=int, default=8765)
-    p.add_argument("--bind", default="127.0.0.1", help="loopback address to bind (default 127.0.0.1)")
+    p.add_argument("--bind", default="127.0.0.1", help="127.0.0.1 (default) or ::1")
     p.add_argument("--verbose", action="store_true")
     args = p.parse_args(argv)
     if not args.test_mode:
         p.error("the stub host runs only in test mode; pass --test-mode")
     server = make_server(args.grants, args.port, args.bind, args.verbose)
     host, port = server.server_address[:2]
-    print(f"stub host (test mode, not an OML implementation) listening on http://{host}:{port}", flush=True)
+    shown = f"[{host}]" if ":" in host else host
+    print(f"stub host (test mode, not an OML implementation) listening on http://{shown}:{port}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

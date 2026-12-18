@@ -44,7 +44,7 @@ python -m pytest --host-url http://127.0.0.1:8765 --grants path/to/grants.json
 
 | Option | Meaning |
 |---|---|
-| `--host-url` | Where the host under test listens, in test mode. With the loopback binding: `http://127.0.0.1:PORT` or `http://[::1]:PORT`. Any other address is refused. |
+| `--host-url` | Where the host under test listens, in test mode. With the loopback binding: `http://127.0.0.1:PORT` or `http://[::1]:PORT`, with an explicit port. Any other address is refused, including host names such as `localhost` and other `127.x.x.x` addresses. |
 | `--grants` | The grants fixture the host was started with. Default: `fixtures/grants.json`. |
 | `--transport` | How to reach the host. Only `loopback` exists today. |
 | `--controls-url` | Where the optional test-mode controls are. Default: `--host-url`. |
@@ -63,7 +63,7 @@ python -m pytest --host-url http://127.0.0.1:8765 --grants fixtures/grants.json
 
 or, in one step, `python -m pytest --stub`. CI runs both the static checks and the full suite against the stub ([.github/workflows/conformance.yml](../.github/workflows/conformance.yml)).
 
-**The stub host is not an implementation of Open Model Link.** It has no pairing, no transport, no real models and no real queue. It answers the Core and Chat endpoints with a deterministic echo "model", so that the suite has something to run against. Do not copy it.
+**The stub host is not an implementation of Open Model Link, and it is not a host.** It has no pairing, no transport, no real models and no real queue. It answers the Core and Chat endpoints with a deterministic echo "model", so that the suite has something to run against. Do not copy it, and never make it reachable by real apps. It binds to `127.0.0.1` by default; pass `--bind ::1` for IPv6.
 
 ## The loopback test binding
 
@@ -71,7 +71,7 @@ or, in one step, `python -m pytest --stub`. CI runs both the static checks and t
 
 How it works:
 
-- Plain HTTP/1.1 on a loopback address (`127.0.0.1` or `::1`).
+- Plain HTTP/1.1 on `127.0.0.1` or `::1`. Only these two IP literals are accepted; host names, `localhost` included, are refused, because a name can resolve elsewhere.
 - The calling app's endpoint id (64 lowercase hex characters) goes in the header `OML-Test-App`. It stands in for the authenticated endpoint id of a real connection.
 - One TCP connection carries one exchange (`Connection: close`), as one QUIC stream does. Closing the connection cancels the request.
 - `Host` is the loopback address and port, not the host's endpoint id.
@@ -84,7 +84,11 @@ A host must accept this binding only in an explicit test mode, and:
 - closing without an answer any request that has no `OML-Test-App` header, carries an `Origin` header (browsers), or has a `Host` header that is not its loopback address and port (against DNS rebinding);
 - with grants only from a grants fixture (below).
 
-The `OML-Test-App` header is not authentication. Any process on the same computer can send it. That is why the binding must stay off outside testing. The suite's binding checks (`tests/host/test_loopback_binding.py`) check the last rule above.
+The `OML-Test-App` header is not authentication. It is only an assertion: any process on the same computer can send it and act as any app.
+
+**A released or production host must not ship, enable or expose the loopback test binding or the `/oml-test/v0/` controls. They belong only in test builds or an explicit test mode, never reachable by real apps.**
+
+The suite's binding checks (`tests/host/test_loopback_binding.py`) check the rule on refused requests above.
 
 ## The grants fixture
 
@@ -162,7 +166,7 @@ Today the only implementation is `LoopbackTestTransport`. **An iroh transport ad
 - decode chunked transfer coding for streamed responses;
 - map a closed connection or a reset stream with no response to `NoResponse`, and `close()` to resetting the stream.
 
-With such an adapter the grants fixture would carry real app endpoint ids, so the host can load grants for keys the adapter holds. Adding the adapter needs the iroh dependency, which is waiting on a separate decision. Pairing over the real transport would then become testable too.
+With such an adapter the grants fixture would carry real app endpoint ids, so the host can load grants for keys the adapter holds. Adding the adapter needs the iroh dependency, which is not added yet. Pairing over the real transport would then become testable too.
 
 ## Coverage
 
@@ -197,7 +201,7 @@ Profiles and requirements from [spec/07-conformance.md](../spec/07-conformance.m
 | Chat completion by capability id and by model id; supported and ignored fields accepted; all roles | Chat | 04 §4.2, §4.5 | Covered |
 | `unsupported_parameter` for unknown fields and for fields named as unsupported | Chat | 04 §4.1, §4.5, 07 §7.2.4 | Covered (top-level fields) |
 | Remote image URLs refused | Chat | 04 §4.5 | Covered if the fixture has a vision capability |
-| `outside_grant`: refused capability, model bound to another app, capability not in the manifest | Chat | 03 §3.4 | Covered |
+| `outside_grant`: refused capability, model bound to another app, capability not in the manifest (an embeddings model of the host, asked for by `other`, whose manifest has no embeddings) | Chat | 03 §3.4 | Covered; the last needs an embeddings model in `primary` |
 | `capability_missing` with the capability id and type | Chat | 03 §3.6 | Covered |
 | Streaming: `text/event-stream`, `data:` events, `chat.completion.chunk`, ends with `data: [DONE]`; `include_usage` | Chat | 04 §4.4, §4.5 | Covered |
 | `queue_busy` at once when the estimate exceeds `OML-Max-Wait` | Chat | 05 §5.1, 07 §7.2.5 | Covered if the host offers `queue-hold` |

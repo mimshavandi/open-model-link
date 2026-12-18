@@ -37,3 +37,5 @@ A first version of a conformance test suite is in [conformance/](../conformance/
 - part of the Core and Chat profiles against a running host: the read endpoints, the error shape and types of [04-api.md §4.9](04-api.md#49-errors), grant checks, revocation, chat completions with streaming, embeddings, and requirements 4, 5 and 6 of §7.2.
 
 The suite reaches the host through a loopback test binding that a host offers only in an explicit test mode. That binding is not part of the protocol. So pairing, the check phrase, the transport, relays and the user interface are not tested, nor are requirements 1, 2, 3, 7 and 8 of §7.2, nor the Audio, Jobs and Media profiles beyond a few checks. Those remain self-declared. The suite's README lists what it covers, section by section.
+
+**A released or production host MUST NOT ship, enable or expose the loopback test binding or its test-mode controls (`/oml-test/v0/`).** The binding's `OML-Test-App` header is only an assertion, so anyone on the same computer could act as any app. The suite's stub host is not a host, and real apps must never be able to reach it.

@@ -34,7 +34,8 @@ def test_grant_matches_fixture(primary, primary_grant):
     got = {c["id"]: (c["type"], set(c["models"])) for c in grant["capabilities"]}
     want = {cid: (primary_grant.cap_type(cid), set(models)) for cid, models in primary_grant.capabilities.items()}
     assert got == want, "grant capabilities differ from the approved capabilities and bound models"
-    assert grant["limits"] == primary_grant.limits
+    for key, value in primary_grant.limits.items():
+        assert grant["limits"].get(key) == value, f"limits.{key}: expected {value!r}, got {grant['limits'].get(key)!r}"
     assert grant.get("expires_at") == primary_grant.expires_at
 
 

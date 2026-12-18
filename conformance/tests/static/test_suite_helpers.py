@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from oml_conformance import grants, jcs, sse
+from oml_conformance.controls import TestControls
 from oml_conformance.transport import LoopbackTestTransport
 
 CONFORMANCE = Path(__file__).resolve().parents[2]
@@ -68,10 +69,23 @@ def test_sse_parser():
     assert items[3].event.data == "[DONE]"
 
 
-@pytest.mark.parametrize("url", ["http://192.0.2.10:8765", "https://127.0.0.1:8765", "http://example.com", "http://127.0.0.1:1/x"])
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://192.0.2.10:8765",
+        "https://127.0.0.1:8765",
+        "http://example.com:8765",
+        "http://localhost:8765",
+        "http://127.0.0.2:8765",
+        "http://127.0.0.1",
+        "http://127.0.0.1:1/x",
+    ],
+)
 def test_loopback_binding_refuses_non_loopback(url):
     with pytest.raises(ValueError):
         LoopbackTestTransport(url)
+    with pytest.raises(ValueError):
+        TestControls(url)
 
 
 def test_loopback_binding_accepts_loopback():

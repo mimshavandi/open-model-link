@@ -177,10 +177,16 @@ def test_model_not_bound_to_this_app_is_outside_grant(primary, other_grant):
     assert_error(primary.post(CHAT, chat_body(model)), "outside_grant")
 
 
-def test_capability_not_in_manifest_is_outside_grant(other, other_grant):
+def test_capability_not_in_manifest_is_outside_grant(other, primary_grant):
     """§3.4: the app can never use anything outside its manifest. The `other`
-    app has no embeddings capability, so an embeddings request is outside_grant."""
-    model = other_grant.capabilities[other_grant.bound("chat")[0]][0]
+    app never asked for embeddings, so an embeddings request naming a real
+    embeddings model of the host (bound only in the primary grant) is
+    outside_grant: the capability is not in its grant and the model is not
+    bound to it."""
+    embed = primary_grant.bound("embeddings")
+    if not embed:
+        pytest.skip("grants fixture has no embeddings model in the primary grant to ask for from `other`")
+    model = primary_grant.capabilities[embed[0]][0]
     r = other.post("/v1/embeddings", {"model": model, "input": "hello"})
     assert_error(r, "outside_grant")
 
@@ -227,6 +233,10 @@ def _stream(client, body: dict, headers: dict | None = None) -> tuple[list[dict]
 
 
 def _check_chunks(chunks: list[dict], models: list[str]) -> None:
+    """§4.5 asks for OpenAI-shaped `chat.completion.chunk` events, and openapi.yaml
+    has no schema for them. The suite checks the fields every chunk carries in
+    that shape. It does not require OpenAI behaviour that 04 §4.4 and §4.5 don't
+    state, such as one `id` shared by all chunks of a completion."""
     assert chunks, "no chat.completion.chunk events before [DONE]"
     finish = []
     for c in chunks:
@@ -241,7 +251,6 @@ def _check_chunks(chunks: list[dict], models: list[str]) -> None:
             assert content is None or isinstance(content, str)
             if choice.get("finish_reason") is not None:
                 finish.append(choice["finish_reason"])
-    assert len({c["id"] for c in chunks}) == 1, "all chunks of one completion share an id"
     assert finish and finish[-1] in ("stop", "length", "tool_calls", "content_filter"), "no finish_reason was sent"
 
 

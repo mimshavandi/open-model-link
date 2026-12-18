@@ -12,7 +12,8 @@ from __future__ import annotations
 import http.client
 import json
 from typing import Any
-from urllib.parse import urlsplit
+
+from .loopback import parse_loopback_url
 
 PREFIX = "/oml-test/v0"
 QUEUE_HOLD = "queue-hold"
@@ -23,11 +24,7 @@ class TestControls:
     __test__ = False  # not a pytest test class
 
     def __init__(self, base_url: str, timeout: float = 10.0):
-        parts = urlsplit(base_url)
-        if parts.scheme != "http" or parts.hostname not in ("127.0.0.1", "::1", "localhost"):
-            raise ValueError("test-mode controls are reached only over plain http on a loopback address")
-        self.hostname = parts.hostname
-        self.port = parts.port or 80
+        self.hostname, self.port = parse_loopback_url(base_url, "test-mode controls")
         self.timeout = timeout
         self._offered: set[str] | None = None
 

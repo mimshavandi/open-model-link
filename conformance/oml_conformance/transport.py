@@ -15,12 +15,12 @@ conformance/README.md, "The loopback test binding".
 from __future__ import annotations
 
 import http.client
-import ipaddress
 import socket
 from abc import ABC, abstractmethod
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
-from urllib.parse import urlsplit
+
+from .loopback import authority, parse_loopback_url
 
 TEST_APP_HEADER = "OML-Test-App"
 
@@ -88,15 +88,6 @@ class Transport(ABC):
         """Release anything held across requests (connections, keys)."""
 
 
-def _is_loopback(host: str) -> bool:
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
-
-
 class _HttpClientResponse(Response):
     def __init__(self, conn: http.client.HTTPConnection, resp: http.client.HTTPResponse):
         self._conn = conn
@@ -137,26 +128,15 @@ class LoopbackTestTransport(Transport):
     - `Host` is the loopback authority of the host URL, not the host's
       endpoint id as spec/02-transport.md §2.6 requires on the real transport.
 
-    It refuses any host URL that is not plain `http` on a loopback address.
+    It refuses any host URL that is not plain `http` on 127.0.0.1 or [::1]
+    with an explicit port (oml_conformance/loopback.py).
     """
 
     name = "loopback"
 
     def __init__(self, host_url: str):
-        parts = urlsplit(host_url)
-        if parts.scheme != "http":
-            raise ValueError(f"loopback test binding needs an http:// URL, got {host_url!r}")
-        if parts.hostname is None or not _is_loopback(parts.hostname):
-            raise ValueError(
-                f"loopback test binding refuses non-loopback host {parts.hostname!r}; "
-                "it must never be used across a network"
-            )
-        if parts.path not in ("", "/"):
-            raise ValueError("host URL must not have a path")
-        self.hostname = parts.hostname
-        self.port = parts.port or 80
-        host_for_header = f"[{self.hostname}]" if ":" in self.hostname else self.hostname
-        self.authority = f"{host_for_header}:{self.port}"
+        self.hostname, self.port = parse_loopback_url(host_url, "loopback test binding")
+        self.authority = authority(self.hostname, self.port)
 
     def open(self, app_id: str | None, request: Request, timeout: float) -> Response:
         return self.open_raw(request, app_id=app_id, timeout=timeout)
