@@ -364,7 +364,7 @@ paths:
                 reference_text: { type: string }
                 consent:
                   type: object
-                  description: Consent evidence the host asks for. Whether any is required by the spec is open (spec/08-open-questions.md Q3).
+                  description: Consent evidence the host asks for. Whether any is required by the spec is open (spec/08-open-questions.md, Q3, a capability-specific question).
       responses:
         '201':
           description: The new voice.

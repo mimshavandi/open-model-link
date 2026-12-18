@@ -35,26 +35,25 @@
 {
   "capabilities": [
     {
-      "id": "narrator",
-      "type": "text-to-speech",
+      "id": "assistant",
+      "type": "chat",
       "models": [
         {
-          "id": "kokoro-82m",
-          "name": "Kokoro 82M",
+          "id": "example-chat-8b",
+          "name": "Example Chat 8B",
           "runs_on": "this_computer",
           "loaded": true,
-          "fit": { "rating": "good", "memory_required_bytes": 400000000,
+          "fit": { "rating": "good", "memory_required_bytes": 6000000000,
                    "memory_available_bytes": 12000000000,
-                   "speed": { "realtime_factor": 18.0 }, "measured": true },
+                   "speed": { "tokens_per_second": 24.0 }, "measured": true },
           "languages": ["en", "de"],
-          "voices": [ { "id": "af_heart", "name": "Heart", "languages": ["en"] } ],
-          "output_formats": ["audio/wav", "audio/ogg; codecs=opus"]
+          "context_tokens": 32768
         }
       ],
       "status": "ready"
     },
-    { "id": "my-voice", "type": "voice-clone", "models": [], "status": "missing",
-      "host_link": "examplehost://models/add?capability=voice-clone" }
+    { "id": "search", "type": "embeddings", "models": [], "status": "missing",
+      "host_link": "examplehost://models/add?capability=embeddings" }
   ]
 }
 ```
@@ -118,12 +117,12 @@ Remote image URLs (`http:` or `https:`) are refused with `unsupported_parameter`
 - `response_format` is a media type from the capability's `output_formats`, or one of OpenAI's short names (`wav`, `mp3`, `opus`, `flac`, `aac`, `pcm`) where the host supports it. Hosts MUST support `wav`, and it is the default (unlike OpenAI's API, where the default is `mp3`).
 - Text longer than the host's limit for one request fails with `payload_too_large`; long text belongs in a job ([05-jobs-and-queue.md](05-jobs-and-queue.md)).
 
-**Voices (voice-clone).** `POST /oml/v0/voices` takes `multipart/form-data` with `model`, `name`, one or more `reference` audio files, an optional `reference_text`, and an optional `consent` part (JSON) that carries whatever consent evidence the host asks for. The `consent` part is a v0.1 placeholder; its contents depend on [Q3](08-open-questions.md#q3-voice-clone-consent). It returns a voice id usable in `POST /v1/audio/speech`.
+**Voices (voice-clone).** `POST /oml/v0/voices` takes `multipart/form-data` with `model`, `name`, one or more `reference` audio files, an optional `reference_text`, and an optional `consent` part (JSON) that carries whatever consent evidence the host asks for. The `consent` part is a v0.1 placeholder; its contents depend on [Q3](08-open-questions.md#q3-audio-profile-consent-rules-for-voice-cloning). It returns a voice id usable in `POST /v1/audio/speech`.
 
 - A cloned voice belongs to the grant that made it. No other app can list or use it, and it is deleted when the grant ends ([01-pairing.md §1.6](01-pairing.md#16-revoking-and-ending-a-grant)).
 - The host MUST NOT keep the reference audio after the voice is made unless the model needs it to speak, and MUST delete it with the voice.
 - `DELETE /oml/v0/voices/{voice_id}` deletes the voice and anything kept for it.
-- Whether the spec should require proof that the voice is the user's own, or audio watermarking, is open ([08-open-questions.md, Q3](08-open-questions.md#q3-voice-clone-consent)). In v0.1 a host MAY refuse a voice with `consent_required` and say in `message` what it needs.
+- Whether the spec should require proof that the voice is the user's own, or audio watermarking, is open ([08-open-questions.md, Q3](08-open-questions.md#q3-audio-profile-consent-rules-for-voice-cloning)). In v0.1 a host MAY refuse a voice with `consent_required` and say in `message` what it needs.
 
 ## 4.8 Images
 
@@ -138,10 +137,10 @@ Errors use the OpenAI error shape, with OML details in `oml`:
   "error": {
     "type": "capability_missing",
     "code": "capability_missing",
-    "message": "Your computer has no text-to-speech model yet.",
+    "message": "Your computer has no embeddings model yet.",
     "param": null,
-    "oml": { "capability": { "id": "narrator", "type": "text-to-speech" },
-             "host_link": "examplehost://models/add?capability=text-to-speech" }
+    "oml": { "capability": { "id": "search", "type": "embeddings" },
+             "host_link": "examplehost://models/add?capability=embeddings" }
   }
 }
 ```

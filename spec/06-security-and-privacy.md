@@ -57,7 +57,7 @@ Voices are biometric-like data. In v0.1:
 
 - reference audio and cloned voices belong to one grant, are never shared with other apps, and are deleted with the grant or with the capability ([04-api.md §4.7](04-api.md#47-audio));
 - a host MAY require consent evidence before making a voice;
-- whether consent evidence or audio watermarking is **required by this specification** is open ([08-open-questions.md, Q3](08-open-questions.md#q3-voice-clone-consent)).
+- whether consent evidence or audio watermarking is **required by this specification** is open ([08-open-questions.md, Q3](08-open-questions.md#q3-audio-profile-consent-rules-for-voice-cloning)).
 
 ## 6.7 Resources and side channels
 

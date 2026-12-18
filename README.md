@@ -2,7 +2,7 @@
 
 **Status: v0.1 draft.** Not stable, not implemented anywhere yet, and expected to change. Comments are welcome as issues.
 
-Open Model Link is a protocol that lets apps on your phone, tablet or laptop use the AI models running on **your own computer**. You pair an app with the runtime that hosts your models, approve what it may use, and can take that approval back at any time.
+Open Model Link is a protocol that **connects phones and other devices to inference engines over Wi-Fi or the internet**. In this specification the inference engine's side is called the **host**. An app on your phone, tablet or laptop uses the models running on your own computer: you pair the app with the runtime that hosts your models, approve what it may use, and can take that approval back at any time.
 
 ```
   Phone or laptop                                   Your computer
@@ -10,7 +10,7 @@ Open Model Link is a protocol that lets apps on your phone, tablet or laptop use
  │ App              │   1. pair: scan QR code     │ Host (a model runtime) │
  │  manifest:       │ ──────────────────────────▶ │  you approve the app   │
  │  - chat          │      check phrase, consent  │  and pick its models   │
- │  - text-to-speech│                             │                        │
+ │  - embeddings    │                             │                        │
  │                  │   2. requests over QUIC,    │  queue ─▶ your models  │
  │                  │ ◀═════════════════════════▶ │  per-app limits        │
  └──────────────────┘   dialled by key; direct on └────────────────────────┘
@@ -33,12 +33,12 @@ Open Model Link is a protocol that lets apps on your phone, tablet or laptop use
 | Roles | An **app** uses models; a **host** is the runtime on your computer that serves them. | [00-overview](spec/00-overview.md) |
 | Pairing | QR code (or offer text to paste) with a one-time secret, a short check phrase on both screens, keys on both sides. No accounts. The app gets a **grant** you can revoke at any time. | [01-pairing](spec/01-pairing.md) |
 | Transport | [iroh](https://github.com/n0-computer/iroh): QUIC, endpoints dialled by public key. On the same network it must work with no relay or outside server. Relays are optional. | [02-transport](spec/02-transport.md) |
-| Manifest | The app declares capabilities (chat, vision, embeddings, speech-to-text, text-to-speech, voice-clone, image, music, long-render jobs) with constraints. You see only matching models. Nothing outside the manifest, and no model downloads because an app asked. | [03-manifest](spec/03-manifest.md) |
-| API | An OpenAI-compatible chat subset, plus audio, capability discovery with each model's fit for your machine, and jobs. | [04-api](spec/04-api.md) |
+| Manifest | The app declares the capabilities it needs (chat, vision and embeddings; speech, images and long-running jobs) with constraints. You see only matching models. Nothing outside the manifest, and no model downloads because an app asked. | [03-manifest](spec/03-manifest.md) |
+| API | An OpenAI-compatible chat subset and embeddings, capability discovery with each model's fit for your machine, speech, images and jobs. | [04-api](spec/04-api.md) |
 | Jobs and queue | Long work split into saved segments, with progress, cancel and results. Queue position, wait estimates (or none, when the host can't tell), per-app limits, typed errors. | [05-jobs-and-queue](spec/05-jobs-and-queue.md) |
 | Security and privacy | Threat model, and what a host may and may not do with an app's data. | [06-security-and-privacy](spec/06-security-and-privacy.md) |
 | Conformance | Profiles: Core, Chat, Audio, Jobs, Media. | [07-conformance](spec/07-conformance.md) |
-| Open questions | Relay discovery away from home, plain HTTPS on the local network, voice-clone consent, versioning, job notifications, verifying app developers. | [08-open-questions](spec/08-open-questions.md) |
+| Open questions | Six open questions, each with its own issue: relay discovery away from home, plain HTTPS on the local network, versioning, job notifications and verifying app developers, plus one capability-specific question on the audio profile. | [08-open-questions](spec/08-open-questions.md) |
 
 Machine-readable: [schemas/manifest.schema.json](schemas/manifest.schema.json) (JSON Schema 2020-12) and [schemas/openapi.yaml](schemas/openapi.yaml) (OpenAPI 3.1).
 
