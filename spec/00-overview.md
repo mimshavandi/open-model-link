@@ -8,9 +8,11 @@ Open Model Link (OML) is a protocol that lets an application on a phone, tablet 
 
 It exists because:
 
-- a desktop or home server can run larger models than a phone, with no per-request cost to anyone;
+- a phone's memory and power limit the models it can run, while a desktop or home server can run much larger ones, with no per-request cost to anyone;
 - a person who already runs models at home should be able to use them from any app they choose, not only from apps made by the vendor of their runtime;
 - an app developer should be able to support "use the models on your own computer" once, instead of once per runtime.
+
+OML is general: chat, embeddings, vision, speech, images and long jobs all use the same pairing, grants and transport, and no capability is the main one.
 
 OML is vendor-neutral. Any runtime can implement the host side, and any app can implement the app side.
 
@@ -21,7 +23,7 @@ The protocol has two roles, app and host. The user is the person both serve.
 | Role | What it is | Examples |
 |---|---|---|
 | **Host** | A runtime on the user's computer that runs models and accepts paired apps. | A desktop AI app or model server, or an adapter in front of one. |
-| **App** | An application, on any device, that uses the host's models through a grant. | A voice app on a phone; a writing tool on a laptop. |
+| **App** | An application, on any device, that uses the host's models through a grant. | A chat or voice app on a phone; a writing tool on a laptop. |
 | **User** (not a protocol role) | The person who owns the host and approves each app. | |
 
 One host serves many apps. One app may pair with several hosts; each pairing is separate.

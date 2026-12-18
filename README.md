@@ -20,7 +20,8 @@ Open Model Link is a protocol that lets apps on your phone, tablet or laptop use
 
 ## Why
 
-- **Bigger models than a phone can run.** A desktop or home server can run models a phone can't, with no per-request fee.
+- **Bigger models than a phone can run.** A phone has too little memory and power to run large models well. A desktop or home server can, and Open Model Link lets the phone use them, at home or away, with no per-request fee.
+- **Every capability, one way.** Chat, embeddings, vision, speech, images and long jobs all go over the same pairing, grants and transport. None of them is a special case.
 - **Your models, any app.** If you already run models at home, any app that supports Open Model Link can use them, not only apps from your runtime's vendor.
 - **One integration for app developers.** Support "use the models on your own computer" once, instead of once per runtime.
 - **Consent per app.** Each app gets a separate grant, limited to the capabilities it declared and the models you picked. It never sees your chats, memory, files or keys.
