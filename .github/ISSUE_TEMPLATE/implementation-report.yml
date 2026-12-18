@@ -1,0 +1,39 @@
+name: Implementation report
+description: Tell us about an app or host that implements Open Model Link, or what stopped you from implementing it.
+labels: ["implementation-report"]
+body:
+  - type: dropdown
+    id: role
+    attributes:
+      label: Role
+      options: ["App", "Host", "Both", "Evaluated, not implemented"]
+    validations:
+      required: true
+  - type: input
+    id: project
+    attributes:
+      label: Project
+      description: Name and link, if public.
+  - type: input
+    id: version
+    attributes:
+      label: Specification version or commit
+    validations:
+      required: true
+  - type: checkboxes
+    id: profiles
+    attributes:
+      label: Profiles implemented (spec/07-conformance.md)
+      options:
+        - label: Core
+        - label: Chat
+        - label: Audio
+        - label: Jobs
+        - label: Media
+  - type: textarea
+    id: findings
+    attributes:
+      label: What worked, what didn't
+      description: Ambiguities, parts that were hard to implement, and anything that would stop others.
+    validations:
+      required: true
