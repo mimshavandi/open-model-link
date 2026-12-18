@@ -25,15 +25,14 @@ A **job** is work too long to hold one request open for: a full audiobook chapte
 
 ```json
 {
-  "capability": "my-voice",
-  "model": "my-voice",
-  "kind": "speech",
-  "title": "Chapter 3",
+  "capability": "assistant",
+  "model": "assistant",
+  "kind": "chat",
+  "title": "Notebook digest",
   "segments": [
-    { "key": "ch3-p1", "input": { "text": "It was late when…", "voice": "v_7f2c", "language": "en" } },
-    { "key": "ch3-p2", "input": { "text": "She opened the door…", "voice": "v_7f2c" } }
+    { "key": "nb1-p1", "input": { "messages": [ { "role": "user", "content": "Summarise these notes: …" } ] } },
+    { "key": "nb1-p2", "input": { "messages": [ { "role": "user", "content": "Summarise these notes: …" } ] } }
   ],
-  "output": { "format": "audio/wav" },
   "options": { "background": true }
 }
 ```
@@ -56,7 +55,7 @@ A **job** is work too long to hold one request open for: a full audiobook chapte
   "progress": { "segments_total": 40, "segments_done": 12, "fraction": 0.3 },
   "estimate": { "start_ms": 0, "finish_ms": 1260000, "basis": "measured" },
   "paused_reason": null,
-  "segments": [ { "key": "ch3-p1", "state": "done", "result": "/oml/v0/jobs/job_01J…/segments/ch3-p1" } ]
+  "segments": [ { "key": "nb1-p1", "state": "done", "result": "/oml/v0/jobs/job_01J…/segments/nb1-p1" } ]
 }
 ```
 

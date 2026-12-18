@@ -17,33 +17,33 @@ The JSON Schema is [schemas/manifest.schema.json](../schemas/manifest.schema.jso
 {
   "oml": "0.1",
   "app": {
-    "name": "Story Voices",
+    "name": "Pocket Notes",
     "developer": "Example Studio",
     "version": "1.4.0",
-    "url": "https://example.com/story-voices"
+    "url": "https://example.com/pocket-notes"
   },
-  "purpose": "Reads your stories aloud in voices you choose.",
+  "purpose": "Answers questions about your notes and drafts replies, using the models on your computer.",
   "capabilities": [
     {
-      "id": "narrator",
-      "type": "text-to-speech",
+      "id": "assistant",
+      "type": "chat",
       "required": true,
-      "purpose": "Reads chapters aloud.",
-      "constraints": { "languages": ["en", "de"], "streaming": true }
+      "purpose": "Answers questions and drafts text.",
+      "constraints": { "languages": ["en", "de"], "min_context_tokens": 16000 }
     },
     {
-      "id": "my-voice",
-      "type": "voice-clone",
+      "id": "search",
+      "type": "embeddings",
       "required": false,
-      "purpose": "Lets you narrate in your own voice.",
-      "constraints": { "languages": ["en"] }
+      "purpose": "Finds the notes that match your question.",
+      "constraints": { "min_input_tokens": 512 }
     },
     {
-      "id": "book-render",
+      "id": "digest",
       "type": "long-render",
       "required": false,
-      "purpose": "Renders a whole book while your computer is idle.",
-      "constraints": { "for": ["narrator", "my-voice"], "max_job_hours": 12 }
+      "purpose": "Summarises a whole notebook while your computer is idle.",
+      "constraints": { "for": ["assistant"], "max_job_hours": 2 }
     }
   ]
 }
