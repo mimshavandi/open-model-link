@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/mimshavandi/open-model-link/main/conformance/oml_conformance/grants.schema.json",
+  "title": "OML conformance suite: grants fixture (test mode only)",
+  "description": "Grants that a host under test loads at start in test mode, in place of pairing. Not part of the protocol. See conformance/README.md.",
+  "type": "object",
+  "required": ["format", "grants", "no_grant_app_id"],
+  "additionalProperties": false,
+  "properties": {
+    "format": { "const": "oml-conformance-grants/0.1" },
+    "description": { "type": "string" },
+    "grants": {
+      "type": "object",
+      "required": ["primary", "other", "revoke-self", "revoke-user"],
+      "additionalProperties": false,
+      "patternProperties": {
+        "^(primary|other|revoke-self|revoke-user)$": { "$ref": "#/$defs/grant" }
+      }
+    },
+    "no_grant_app_id": {
+      "$ref": "#/$defs/endpointId",
+      "description": "An app endpoint id with no grant. The host must close its exchanges without an answer."
+    }
+  },
+  "$defs": {
+    "endpointId": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "grant": {
+      "type": "object",
+      "required": ["app_id", "manifest", "capabilities", "limits"],
+      "additionalProperties": false,
+      "properties": {
+        "app_id": { "$ref": "#/$defs/endpointId" },
+        "manifest": {
+          "type": "object",
+          "description": "The manifest the user approved. Checked against schemas/manifest.schema.json separately."
+        },
+        "capabilities": {
+          "type": "object",
+          "description": "Approved capability id -> model ids the user bound to it (possibly none). A manifest capability not listed here was refused and is not in the grant.",
+          "additionalProperties": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 },
+            "uniqueItems": true
+          }
+        },
+        "limits": {
+          "$ref": "https://raw.githubusercontent.com/mimshavandi/open-model-link/main/schemas/openapi.yaml#/components/schemas/Limits"
+        },
+        "expires_at": { "type": ["string", "null"] }
+      }
+    }
+  }
+}

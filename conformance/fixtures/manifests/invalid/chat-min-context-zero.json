@@ -1,0 +1,17 @@
+{
+  "oml": "0.1",
+  "app": {
+    "name": "Fixture App"
+  },
+  "purpose": "A manifest fixture for the conformance suite.",
+  "capabilities": [
+    {
+      "id": "chat",
+      "type": "chat",
+      "purpose": "Answers questions.",
+      "constraints": {
+        "min_context_tokens": 0
+      }
+    }
+  ]
+}

@@ -1,0 +1,705 @@
+"""Stub host for testing the conformance suite itself.
+
+THIS IS NOT AN IMPLEMENTATION OF OPEN MODEL LINK. It exists only so that the
+suite in conformance/tests has something to run against in its own CI. It has
+no pairing, no iroh transport, no real models, no persistence and no real
+queue. Do not use it as a reference for how a host should be built.
+
+It is not a host, and real apps must never be able to reach it. Anyone on
+the same computer can claim to be any app by setting `OML-Test-App`.
+
+What it does:
+
+- serves the loopback test binding only: plain HTTP/1.1 on 127.0.0.1 or ::1,
+  the calling app's endpoint id in the `OML-Test-App` header, and it refuses
+  to start without `--test-mode`;
+- loads its grants from a grants fixture (conformance/fixtures/grants.json);
+- answers the Core endpoints and the Chat endpoints (chat completions,
+  streaming, embeddings) with spec-shaped responses and errors;
+- runs two deterministic "models": `echo-1` and `echo-2` reply with the last
+  user message, and `echo-embed-1` returns 8-dimensional vectors derived from
+  a hash of the input;
+- offers the optional test-mode controls under `/oml-test/v0/`
+  (`queue-hold` and `revoke`).
+
+Standard library only, so it runs without the suite's dependencies.
+
+Run: python -m stub_host --test-mode --grants fixtures/grants.json --port 8765
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import itertools
+import json
+import socket
+import struct
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+from urllib.parse import urlsplit
+
+TEST_APP_HEADER = "OML-Test-App"
+HOST_ID = hashlib.sha256(b"oml-conformance-stub-host").hexdigest()  # made up, not a real key
+MAX_REQUEST_BYTES = 1024 * 1024
+MAX_DRAIN_BYTES = 16 * 1024 * 1024
+EMBED_DIM = 8
+QUEUE_WAIT_LIMIT_S = 60.0
+
+CHAT_MODELS = {"echo-1": "Echo 1", "echo-2": "Echo 2"}
+EMBED_MODELS = {"echo-embed-1": "Echo Embed 1"}
+MODEL_TYPES = {**{m: "chat" for m in CHAT_MODELS}, **{m: "embeddings" for m in EMBED_MODELS}}
+
+ERROR_STATUS = {
+    "invalid_request": 400,
+    "unsupported_parameter": 400,
+    "grant_revoked": 401,
+    "outside_grant": 403,
+    "capability_missing": 404,
+    "queue_busy": 503,
+    "payload_too_large": 413,
+    "internal": 500,
+}
+
+CHAT_SUPPORTED = {
+    "model",
+    "messages",
+    "stream",
+    "stream_options",
+    "max_completion_tokens",
+    "max_tokens",
+    "temperature",
+    "top_p",
+    "stop",
+    "seed",
+    "presence_penalty",
+    "frequency_penalty",
+    "response_format",
+    "tools",
+    "tool_choice",
+    "parallel_tool_calls",
+    "n",
+}
+CHAT_IGNORED = {"user", "metadata", "store"}
+MESSAGE_FIELDS = {"role", "content", "name", "tool_calls", "tool_call_id"}
+ROLES = {"system", "developer", "user", "assistant", "tool"}
+EMBED_FIELDS = {"model", "input", "encoding_format", "dimensions"}
+
+
+def canonical_json(value: Any) -> str:
+    """JCS (RFC 8785) for the simple manifests in the fixture: ASCII keys,
+    integers, and floats whose repr matches ECMAScript. Not a general JCS.
+
+    The suite checks the digest with its own, fuller implementation in
+    oml_conformance/jcs.py. The stub keeps a separate one on purpose, so that
+    one bug in a shared helper can't hide itself, and so the stub stays
+    standard-library only."""
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+class ApiError(Exception):
+    def __init__(self, etype: str, message: str, param: str | None = None, oml: dict | None = None):
+        super().__init__(message)
+        self.etype, self.message, self.param, self.oml = etype, message, param, oml
+
+
+class CloseSilently(Exception):
+    """End the exchange without writing a response."""
+
+
+class Grant:
+    def __init__(self, role: str, data: dict[str, Any]):
+        self.role = role
+        self.app_id: str = data["app_id"]
+        self.manifest: dict[str, Any] = data["manifest"]
+        self.capabilities: dict[str, list[str]] = data["capabilities"]
+        self.limits: dict[str, Any] = data["limits"]
+        self.expires_at = data.get("expires_at")
+        self.ended = False
+        self.grant_id = "grant-" + hashlib.sha256(self.app_id.encode()).hexdigest()[:16]
+        self.created_at = "2026-01-01T00:00:00Z"
+        self.manifest_caps = {c["id"]: c for c in self.manifest["capabilities"]}
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "grant_id": self.grant_id,
+            "app_id": self.app_id,
+            "host_id": HOST_ID,
+            "manifest_digest": hashlib.sha256(canonical_json(self.manifest).encode()).hexdigest(),
+            "capabilities": [
+                {"id": cid, "type": self.manifest_caps[cid]["type"], "models": list(models)}
+                for cid, models in self.capabilities.items()
+            ],
+            "limits": self.limits,
+            "pending_manifest": None,
+            "created_at": self.created_at,
+            "expires_at": self.expires_at,
+        }
+
+
+class State:
+    def __init__(self, fixture: dict[str, Any]):
+        self.grants = {g["app_id"]: Grant(role, g) for role, g in fixture["grants"].items()}
+        self.cond = threading.Condition()
+        self.hold_active = False
+        self.hold_estimate: int | None = None
+        self.hold_position = 1
+        self.queue: dict[str, list[dict[str, Any]]] = {}
+        self.ids = itertools.count(1)
+
+    def end_grant(self, app_id: str) -> bool:
+        with self.cond:
+            g = self.grants.get(app_id)
+            if g is None:
+                return False
+            g.ended = True
+            self.queue.pop(app_id, None)
+            self.cond.notify_all()
+            return True
+
+
+def _is_loopback(host: str) -> bool:
+    """Only the loopback IP literals, as in oml_conformance/loopback.py."""
+    return host in ("127.0.0.1", "::1")
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "oml-conformance-stub/0.1"
+    state: State  # set on the class by make_server
+    verbose = False
+
+    # --- plumbing -----------------------------------------------------------
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        if self.verbose:
+            sys.stderr.write("stub: " + (format % args) + "\n")
+
+    def do_GET(self) -> None:
+        self._dispatch("GET")
+
+    def do_POST(self) -> None:
+        self._dispatch("POST")
+
+    def do_DELETE(self) -> None:
+        self._dispatch("DELETE")
+
+    def do_PUT(self) -> None:
+        self._dispatch("PUT")
+
+    def do_PATCH(self) -> None:
+        self._dispatch("PATCH")
+
+    def _allowed_hosts(self) -> set[str]:
+        host, port = self.server.server_address[:2]
+        return {f"[{host}]:{port}" if ":" in host else f"{host}:{port}"}
+
+    def _dispatch(self, method: str) -> None:
+        self.close_connection = True
+        try:
+            # Loopback binding rules: Host must be this loopback authority
+            # (against DNS rebinding) and browsers (Origin) are refused.
+            if self.headers.get("Host") not in self._allowed_hosts() or "Origin" in self.headers:
+                raise CloseSilently()
+            path = urlsplit(self.path).path
+            if path.startswith("/oml-test/v0/"):
+                self._admin(method, path)
+                return
+            app_id = self.headers.get(TEST_APP_HEADER)
+            grant = self.state.grants.get(app_id or "")
+            if grant is None:
+                raise CloseSilently()  # spec/02-transport.md §2.6: close without an answer
+            if grant.ended:
+                raise ApiError("grant_revoked", "This app's grant has ended. Pair again with a fresh offer.")
+            self._route(method, path, grant)
+        except CloseSilently:
+            return
+        except ApiError as e:
+            self._send_error(e)
+        except BrokenPipeError:
+            return
+
+    def _read_body(self) -> bytes:
+        length = self.headers.get("Content-Length")
+        if self.headers.get("Transfer-Encoding"):
+            raise ApiError("invalid_request", "This stub needs Content-Length on request bodies.")
+        if length is None:
+            return b""
+        if not length.isdigit():  # also refuses negative values
+            raise ApiError("invalid_request", "Content-Length is not a non-negative number.")
+        n = int(length)
+        if n > MAX_REQUEST_BYTES:
+            # Drain a bounded amount, so the client can read the answer. Past
+            # MAX_DRAIN_BYTES the stub answers and closes without reading.
+            remaining = n if n <= MAX_DRAIN_BYTES else 0
+            while remaining > 0:
+                chunk = self.rfile.read(min(remaining, 65536))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+            raise ApiError(
+                "payload_too_large",
+                "The request is larger than this host accepts.",
+                oml={"max_bytes": MAX_REQUEST_BYTES},
+            )
+        return self.rfile.read(n)
+
+    def _json_body(self) -> dict[str, Any]:
+        raw = self._read_body()
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if ctype != "application/json":
+            raise ApiError("invalid_request", "The body must be application/json.")
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            raise ApiError("invalid_request", "The body is not valid JSON.") from None
+        if not isinstance(body, dict):
+            raise ApiError("invalid_request", "The body must be a JSON object.")
+        return body
+
+    def _send_json(self, status: int, obj: Any) -> None:
+        data = json.dumps(obj).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _send_empty(self, status: int) -> None:
+        self.send_response(status)
+        self.send_header("Connection", "close")
+        if status != 204:
+            self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _send_error(self, e: ApiError) -> None:
+        err: dict[str, Any] = {"type": e.etype, "code": e.etype, "message": e.message, "param": e.param}
+        if e.oml:
+            err["oml"] = e.oml
+        self._send_json(ERROR_STATUS[e.etype], {"error": err})
+
+    # --- test-mode controls -------------------------------------------------
+
+    def _admin(self, method: str, path: str) -> None:
+        st = self.state
+        if method == "GET" and path == "/oml-test/v0/controls":
+            self._send_json(200, {"controls": ["queue-hold", "revoke"]})
+        elif method == "POST" and path == "/oml-test/v0/queue-hold":
+            body = self._json_body()
+            with st.cond:
+                st.hold_active = True
+                st.hold_estimate = body.get("estimated_wait_ms")
+                st.hold_position = int(body.get("position", 1))
+                st.cond.notify_all()
+            self._send_empty(204)
+        elif method == "DELETE" and path == "/oml-test/v0/queue-hold":
+            self._read_body()
+            with st.cond:
+                st.hold_active = False
+                st.cond.notify_all()
+            self._send_empty(204)
+        elif method == "POST" and path == "/oml-test/v0/revoke":
+            body = self._json_body()
+            if st.end_grant(str(body.get("app_id"))):
+                self._send_empty(204)
+            else:
+                self._send_json(404, {"error": "no such grant"})
+        else:
+            self._send_json(404, {"error": "no such control"})
+
+    # --- API ------------------------------------------------------------------
+
+    def _route(self, method: str, path: str, grant: Grant) -> None:
+        routes = {
+            ("GET", "/oml/v0/host"): self._host,
+            ("GET", "/oml/v0/grant"): self._grant,
+            ("DELETE", "/oml/v0/grant"): self._end_grant,
+            ("GET", "/oml/v0/capabilities"): self._capabilities,
+            ("GET", "/oml/v0/queue"): self._queue,
+            ("GET", "/v1/models"): self._models,
+            ("POST", "/v1/chat/completions"): self._chat,
+            ("POST", "/v1/embeddings"): self._embeddings,
+        }
+        handler = routes.get((method, path))
+        if handler is None:
+            self._read_body()
+            raise ApiError("invalid_request", f"This stub does not serve {method} {path}.")
+        handler(grant)
+
+    def _host(self, grant: Grant) -> None:
+        self._send_json(
+            200,
+            {
+                "name": "OML conformance stub",
+                "implementation": {"name": "oml-conformance-stub", "version": "0.1.0"},
+                "versions": ["0.1"],
+                "profiles": ["core", "chat"],
+                "relay": None,
+                "max_request_bytes": MAX_REQUEST_BYTES,
+                "job_result_retention_seconds": 86400,
+                "long_jobs_paused_reason": None,
+            },
+        )
+
+    def _grant(self, grant: Grant) -> None:
+        self._send_json(200, grant.to_json())
+
+    def _end_grant(self, grant: Grant) -> None:
+        self.state.end_grant(grant.app_id)
+        self._send_empty(204)
+
+    def _capabilities(self, grant: Grant) -> None:
+        caps = []
+        for cid, models in grant.capabilities.items():
+            ctype = grant.manifest_caps[cid]["type"]
+            entry: dict[str, Any] = {
+                "id": cid,
+                "type": ctype,
+                "status": "ready" if models else "missing",
+                "models": [self._model_info(m) for m in models],
+            }
+            if not models:
+                entry["host_link"] = f"omlstub://models/add?capability={ctype}"
+            caps.append(entry)
+        self._send_json(200, {"capabilities": caps})
+
+    @staticmethod
+    def _model_info(model_id: str) -> dict[str, Any]:
+        info: dict[str, Any] = {
+            "id": model_id,
+            "name": CHAT_MODELS.get(model_id) or EMBED_MODELS.get(model_id, model_id),
+            "runs_on": "this_computer",
+            "loaded": True,
+            "fit": {"rating": "good", "measured": False},
+            "languages": ["en"],
+        }
+        if model_id in CHAT_MODELS:
+            info["context_tokens"] = 4096
+        return info
+
+    def _queue(self, grant: Grant) -> None:
+        with self.state.cond:
+            items = [dict(i) for i in self.state.queue.get(grant.app_id, [])]
+            host_state = "busy" if self.state.hold_active else "idle"
+        self._send_json(200, {"items": items, "host_state": host_state})
+
+    def _models(self, grant: Grant) -> None:
+        seen: list[str] = []
+        for models in grant.capabilities.values():
+            for m in models:
+                if m not in seen:
+                    seen.append(m)
+        data = [{"id": m, "object": "model", "created": 1767225600, "owned_by": "oml-conformance-stub"} for m in seen]
+        self._send_json(200, {"object": "list", "data": data})
+
+    # --- grant checks (spec/03-manifest.md §3.4) ------------------------------
+
+    def _resolve(self, grant: Grant, model: str, types: set[str]) -> tuple[str, str]:
+        """Return (capability id, model id) or raise outside_grant / capability_missing."""
+        cap = grant.manifest_caps.get(model)
+        if cap is not None:
+            info = {"capability": {"id": cap["id"], "type": cap["type"]}}
+            if cap["type"] not in types or model not in grant.capabilities:
+                raise ApiError("outside_grant", "This app's grant does not cover that capability here.", "model", info)
+            bound = grant.capabilities[model]
+            if not bound:
+                raise ApiError(
+                    "capability_missing",
+                    "Your computer has no model for this capability yet. Open the host on your computer to add one.",
+                    "model",
+                    {**info, "host_link": f"omlstub://models/add?capability={cap['type']}"},
+                )
+            return model, bound[0]
+        for cid, models in grant.capabilities.items():
+            if model in models and grant.manifest_caps[cid]["type"] in types:
+                return cid, model
+        raise ApiError("outside_grant", "That model is not bound to this app for this capability.", "model")
+
+    def _max_wait(self) -> int | None:
+        raw = self.headers.get("OML-Max-Wait")
+        if raw is None:
+            return None
+        if not raw.isdigit():
+            raise ApiError("invalid_request", "OML-Max-Wait must be a number of milliseconds.", "OML-Max-Wait")
+        return int(raw)
+
+    # --- queue (simulated; spec/05-jobs-and-queue.md) --------------------------
+
+    def _enter_queue(self, grant: Grant, max_wait: int | None) -> dict[str, Any] | None:
+        st = self.state
+        with st.cond:
+            if not st.hold_active:
+                return None
+            est = st.hold_estimate
+            if max_wait is not None and est is not None and est > max_wait:
+                raise ApiError(
+                    "queue_busy",
+                    "The wait is longer than this request allows.",
+                    oml={"position": st.hold_position, "estimated_wait_ms": est},
+                )
+            item = {
+                "kind": "request",
+                "id": f"req_{next(st.ids)}",
+                "position": st.hold_position,
+                "estimated_wait_ms": est,
+                "basis": "rough" if est is not None else None,
+            }
+            st.queue.setdefault(grant.app_id, []).append(item)
+            return item
+
+    def _wait_in_queue(self, grant: Grant, item: dict[str, Any] | None, on_tick: Any = None) -> None:
+        if item is None:
+            return
+        st = self.state
+        deadline = time.monotonic() + QUEUE_WAIT_LIMIT_S
+        try:
+            with st.cond:
+                while st.hold_active and not grant.ended and time.monotonic() < deadline:
+                    if on_tick is not None:
+                        on_tick(item)
+                    st.cond.wait(0.5)
+                if grant.ended:
+                    # Revoked while waiting: the work is cancelled and the
+                    # exchange is closed (spec/01-pairing.md §1.6).
+                    raise CloseSilently()
+        finally:
+            with st.cond:
+                items = st.queue.get(grant.app_id, [])
+                if item in items:
+                    items.remove(item)
+
+    # --- chat (spec/04-api.md §4.5) -------------------------------------------
+
+    def _check_chat(self, body: dict[str, Any], grant: Grant) -> None:
+        for key in body:
+            if key not in CHAT_SUPPORTED and key not in CHAT_IGNORED:
+                raise ApiError("unsupported_parameter", f"This host does not support '{key}'.", key)
+        if "stream_options" in body:
+            so = body["stream_options"]
+            if not isinstance(so, dict):
+                raise ApiError("invalid_request", "stream_options must be an object.", "stream_options")
+            for key in so:
+                if key != "include_usage":
+                    raise ApiError("unsupported_parameter", f"Unsupported stream option '{key}'.", f"stream_options.{key}")
+        if not isinstance(body.get("model"), str) or not body["model"]:
+            raise ApiError("invalid_request", "model is required.", "model")
+        messages = body.get("messages")
+        if not isinstance(messages, list) or not messages:
+            raise ApiError("invalid_request", "messages must be a non-empty array.", "messages")
+        for i, m in enumerate(messages):
+            if not isinstance(m, dict) or m.get("role") not in ROLES:
+                raise ApiError("invalid_request", "Each message needs a valid role.", f"messages[{i}].role")
+            for key in m:
+                if key not in MESSAGE_FIELDS:
+                    raise ApiError("unsupported_parameter", f"Unsupported message field '{key}'.", f"messages[{i}].{key}")
+            content = m.get("content")
+            if isinstance(content, list):
+                for j, part in enumerate(content):
+                    ptype = part.get("type") if isinstance(part, dict) else None
+                    if ptype == "image_url":
+                        raise ApiError(
+                            "unsupported_parameter",
+                            "This stub has no vision models.",
+                            f"messages[{i}].content[{j}]",
+                        )
+                    if ptype != "text" or not isinstance(part.get("text"), str):
+                        raise ApiError("invalid_request", "Unknown content part.", f"messages[{i}].content[{j}]")
+            elif content is not None and not isinstance(content, str):
+                raise ApiError("invalid_request", "content must be a string or an array.", f"messages[{i}].content")
+        if "n" in body and body["n"] != 1:
+            raise ApiError("unsupported_parameter", "Only n = 1 is supported.", "n")
+        for key in ("max_completion_tokens", "max_tokens", "seed"):
+            if key in body and (not isinstance(body[key], int) or isinstance(body[key], bool)):
+                raise ApiError("invalid_request", f"{key} must be an integer.", key)
+        for key in ("max_completion_tokens", "max_tokens"):
+            if key in body and body[key] < 1:
+                raise ApiError("invalid_request", f"{key} must be at least 1.", key)
+        if "stream" in body and not isinstance(body["stream"], bool):
+            raise ApiError("invalid_request", "stream must be true or false.", "stream")
+        if "stop" in body and not isinstance(body["stop"], (str, list)):
+            raise ApiError("invalid_request", "stop must be a string or an array.", "stop")
+
+    def _chat_constraint(self, body: dict[str, Any], grant: Grant, cap_id: str) -> None:
+        constraints = grant.manifest_caps[cap_id].get("constraints", {})
+        rf = body.get("response_format")
+        if isinstance(rf, dict) and rf.get("type") in ("json_object", "json_schema") and not constraints.get("json_output"):
+            raise ApiError("outside_grant", "JSON output needs the json_output constraint.", "response_format")
+        if body.get("tools") and not constraints.get("tool_calls"):
+            raise ApiError("outside_grant", "Tools need the tool_calls constraint.", "tools")
+
+    @staticmethod
+    def _text_of(content: Any) -> str:
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            return " ".join(p.get("text", "") for p in content if isinstance(p, dict))
+        return ""
+
+    def _echo(self, body: dict[str, Any]) -> tuple[list[str], str, dict[str, int]]:
+        messages = body["messages"]
+        last_user = next((m for m in reversed(messages) if m["role"] == "user"), messages[-1])
+        reply = "echo: " + self._text_of(last_user.get("content"))
+        finish = "stop"
+        stops = body.get("stop") or []
+        for s in [stops] if isinstance(stops, str) else stops:
+            if s and s in reply:
+                reply = reply[: reply.index(s)]
+        words = reply.split()
+        limit = body.get("max_completion_tokens") or body.get("max_tokens")
+        if limit is not None and len(words) > limit:
+            words, finish = words[:limit], "length"
+        prompt_tokens = sum(len(self._text_of(m.get("content")).split()) for m in messages)
+        usage = {"prompt_tokens": prompt_tokens, "completion_tokens": len(words), "total_tokens": prompt_tokens + len(words)}
+        return words, finish, usage
+
+    def _chat(self, grant: Grant) -> None:
+        body = self._json_body()
+        self._check_chat(body, grant)
+        max_wait = self._max_wait()
+        cap_id, model = self._resolve(grant, body["model"], {"chat", "vision"})
+        self._chat_constraint(body, grant, cap_id)
+        item = self._enter_queue(grant, max_wait)
+        words, finish, usage = self._echo(body)
+        created = int(time.time())
+        cid = f"chatcmpl-stub-{next(self.state.ids)}"
+        if not body.get("stream"):
+            self._wait_in_queue(grant, item)
+            self._send_json(
+                200,
+                {
+                    "id": cid,
+                    "object": "chat.completion",
+                    "created": created,
+                    "model": model,
+                    "choices": [
+                        {"index": 0, "message": {"role": "assistant", "content": " ".join(words)}, "finish_reason": finish}
+                    ],
+                    "usage": usage,
+                },
+            )
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        if self.headers.get("OML-Queue-Events") == "1":
+
+            def tick(it: dict[str, Any]) -> None:
+                fields = {"position": it["position"], "estimated_wait_ms": it["estimated_wait_ms"]}
+                self._write_chunk(f": oml-queue {json.dumps(fields)}\n\n".encode())
+
+            self._wait_in_queue(grant, item, tick)
+        else:
+            self._wait_in_queue(grant, item)
+        base = {"id": cid, "object": "chat.completion.chunk", "created": created, "model": model}
+        self._event({**base, "choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": None}]})
+        for i, w in enumerate(words):
+            text = w if i == 0 else " " + w
+            self._event({**base, "choices": [{"index": 0, "delta": {"content": text}, "finish_reason": None}]})
+        self._event({**base, "choices": [{"index": 0, "delta": {}, "finish_reason": finish}]})
+        if (body.get("stream_options") or {}).get("include_usage"):
+            self._event({**base, "choices": [], "usage": usage})
+        self._write_chunk(b"data: [DONE]\n\n")
+        self.wfile.write(b"0\r\n\r\n")
+        self.wfile.flush()
+
+    def _write_chunk(self, data: bytes) -> None:
+        self.wfile.write(f"{len(data):x}\r\n".encode() + data + b"\r\n")
+        self.wfile.flush()
+
+    def _event(self, obj: dict[str, Any]) -> None:
+        self._write_chunk(b"data: " + json.dumps(obj).encode() + b"\n\n")
+
+    # --- embeddings (spec/04-api.md §4.6) -------------------------------------
+
+    def _embeddings(self, grant: Grant) -> None:
+        body = self._json_body()
+        for key in body:
+            if key not in EMBED_FIELDS:
+                raise ApiError("unsupported_parameter", f"This host does not support '{key}'.", key)
+        if not isinstance(body.get("model"), str):
+            raise ApiError("invalid_request", "model is required.", "model")
+        inp = body.get("input")
+        if isinstance(inp, str):
+            inputs = [inp]
+        elif isinstance(inp, list) and inp and all(isinstance(x, str) for x in inp):
+            inputs = inp
+        elif isinstance(inp, list) and inp and all(isinstance(x, (int, list)) for x in inp):
+            raise ApiError("unsupported_parameter", "Token-array input is not supported.", "input")
+        else:
+            raise ApiError("invalid_request", "input must be a string or an array of strings.", "input")
+        fmt = body.get("encoding_format", "float")
+        if fmt not in ("float", "base64"):
+            raise ApiError("invalid_request", "encoding_format must be float or base64.", "encoding_format")
+        if "dimensions" in body and body["dimensions"] != EMBED_DIM:
+            raise ApiError("unsupported_parameter", f"This model only has {EMBED_DIM} dimensions.", "dimensions")
+        max_wait = self._max_wait()
+        _, model = self._resolve(grant, body["model"], {"embeddings"})
+        item = self._enter_queue(grant, max_wait)
+        self._wait_in_queue(grant, item)
+        data = []
+        for i, text in enumerate(inputs):
+            digest = hashlib.sha256(text.encode("utf-8")).digest()
+            vec = [(b - 127.5) / 127.5 for b in digest[:EMBED_DIM]]
+            emb: Any = vec if fmt == "float" else base64.b64encode(struct.pack(f"<{EMBED_DIM}f", *vec)).decode()
+            data.append({"object": "embedding", "index": i, "embedding": emb})
+        tokens = sum(len(t.split()) for t in inputs)
+        self._send_json(
+            200,
+            {"object": "list", "data": data, "model": model, "usage": {"prompt_tokens": tokens, "total_tokens": tokens}},
+        )
+
+
+class _ThreadingHTTPServer6(ThreadingHTTPServer):
+    address_family = socket.AF_INET6
+
+
+def make_server(fixture_path: str, port: int = 0, bind: str = "127.0.0.1", verbose: bool = False) -> ThreadingHTTPServer:
+    if not _is_loopback(bind):
+        raise SystemExit("the stub host binds only to 127.0.0.1 or ::1")
+    with open(fixture_path, encoding="utf-8") as f:
+        fixture = json.load(f)
+    if fixture.get("format") != "oml-conformance-grants/0.1":
+        raise SystemExit(f"{fixture_path}: not a grants fixture (format oml-conformance-grants/0.1)")
+    handler = type("BoundHandler", (Handler,), {"state": State(fixture), "verbose": verbose})
+    server_cls = _ThreadingHTTPServer6 if ":" in bind else ThreadingHTTPServer
+    server = server_cls((bind, port), handler)
+    server.daemon_threads = True
+    return server
+
+
+def start_in_thread(fixture_path: str, port: int = 0) -> tuple[ThreadingHTTPServer, threading.Thread]:
+    server = make_server(fixture_path, port)
+    thread = threading.Thread(target=server.serve_forever, name="oml-stub-host", daemon=True)
+    thread.start()
+    return server, thread
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="python -m stub_host", description=__doc__.split("\n\n")[0])
+    p.add_argument("--test-mode", action="store_true", help="required: confirms this runs only for testing")
+    p.add_argument("--grants", required=True, help="grants fixture file")
+    p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--bind", default="127.0.0.1", help="127.0.0.1 (default) or ::1")
+    p.add_argument("--verbose", action="store_true")
+    args = p.parse_args(argv)
+    if not args.test_mode:
+        p.error("the stub host runs only in test mode; pass --test-mode")
+    server = make_server(args.grants, args.port, args.bind, args.verbose)
+    host, port = server.server_address[:2]
+    shown = f"[{host}]" if ":" in host else host
+    print(f"stub host (test mode, not an OML implementation) listening on http://{shown}:{port}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0

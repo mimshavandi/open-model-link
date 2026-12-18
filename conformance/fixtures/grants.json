@@ -1,0 +1,124 @@
+{
+  "format": "oml-conformance-grants/0.1",
+  "description": "Grants for the stub host. For another host, replace the model ids (echo-1, echo-2, echo-embed-1) with models it has, and drop the embed capability if it has no embeddings. The app ids are made up: they are not real keys.",
+  "grants": {
+    "primary": {
+      "app_id": "61848f0606984f97f9cc071c1cb401ffdc73bb6fc1b3b6d4a7ffd63ba2c453ae",
+      "manifest": {
+        "oml": "0.1",
+        "app": {
+          "name": "Conformance Primary",
+          "developer": "OML conformance suite",
+          "version": "0.1.0"
+        },
+        "purpose": "Exercises the Core and Chat profiles.",
+        "capabilities": [
+          {
+            "id": "chat-main",
+            "type": "chat",
+            "required": true,
+            "purpose": "Answers test prompts.",
+            "constraints": { "languages": ["en"] }
+          },
+          {
+            "id": "chat-unbound",
+            "type": "chat",
+            "purpose": "Approved with no model bound, to test capability_missing."
+          },
+          {
+            "id": "chat-refused",
+            "type": "chat",
+            "purpose": "Refused by the user, to test outside_grant."
+          },
+          {
+            "id": "embed",
+            "type": "embeddings",
+            "purpose": "Embeds test text."
+          }
+        ]
+      },
+      "capabilities": {
+        "chat-main": ["echo-1"],
+        "chat-unbound": [],
+        "embed": ["echo-embed-1"]
+      },
+      "limits": {
+        "requests_per_minute": 600,
+        "max_concurrent_requests": 8,
+        "max_queued_jobs": 1,
+        "max_job_segments": 0,
+        "max_job_hours": 0,
+        "long_jobs_window": "any_time",
+        "run_on_battery": false
+      },
+      "expires_at": null
+    },
+    "other": {
+      "app_id": "88d36d3b2195c2341e8dbf6206106af822e4603a375fb4f78c848065d88e996c",
+      "manifest": {
+        "oml": "0.1",
+        "app": { "name": "Conformance Other" },
+        "purpose": "A second app, to test grant boundaries.",
+        "capabilities": [
+          { "id": "chat", "type": "chat", "purpose": "Answers test prompts." }
+        ]
+      },
+      "capabilities": { "chat": ["echo-2"] },
+      "limits": {
+        "requests_per_minute": 600,
+        "max_concurrent_requests": 8,
+        "max_queued_jobs": 1,
+        "max_job_segments": 0,
+        "max_job_hours": 0,
+        "long_jobs_window": "idle_only",
+        "run_on_battery": false
+      },
+      "expires_at": null
+    },
+    "revoke-self": {
+      "app_id": "f8ba16ac49db3897b20bbeb129058eb0c50fe4455f2fe32bc2593a6cc21de1a2",
+      "manifest": {
+        "oml": "0.1",
+        "app": { "name": "Conformance Ends Own Grant" },
+        "purpose": "Ends its own grant, to test grant_revoked.",
+        "capabilities": [
+          { "id": "chat", "type": "chat", "purpose": "Answers test prompts." }
+        ]
+      },
+      "capabilities": { "chat": ["echo-1"] },
+      "limits": {
+        "requests_per_minute": 600,
+        "max_concurrent_requests": 8,
+        "max_queued_jobs": 1,
+        "max_job_segments": 0,
+        "max_job_hours": 0,
+        "long_jobs_window": "any_time",
+        "run_on_battery": false
+      },
+      "expires_at": null
+    },
+    "revoke-user": {
+      "app_id": "d56c18adfc5e99b9fcbcecd4d2dae5f8ff5c5d5fd58e0066748da1fbe1fefd6b",
+      "manifest": {
+        "oml": "0.1",
+        "app": { "name": "Conformance Revoked By User" },
+        "purpose": "Revoked by the user through a test-mode control, to test grant_revoked.",
+        "capabilities": [
+          { "id": "chat", "type": "chat", "purpose": "Answers test prompts." }
+        ]
+      },
+      "capabilities": { "chat": ["echo-1"] },
+      "limits": {
+        "requests_per_minute": 600,
+        "max_concurrent_requests": 8,
+        "max_queued_jobs": 1,
+        "max_job_segments": 0,
+        "max_job_hours": 0,
+        "long_jobs_window": { "start": "01:00", "end": "06:00" },
+        "run_on_battery": false
+      },
+      "expires_at": null
+    }
+  },
+  "no_grant_app_id": "332683256cc1277f5fe2e5a5f5fc4a660977c3b91633f9d2468914d0e1e3d4d3"
+}

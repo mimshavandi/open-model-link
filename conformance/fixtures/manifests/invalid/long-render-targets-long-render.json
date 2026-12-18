@@ -1,0 +1,34 @@
+{
+  "oml": "0.1",
+  "app": {
+    "name": "Fixture App"
+  },
+  "purpose": "A manifest fixture for the conformance suite.",
+  "capabilities": [
+    {
+      "id": "chat",
+      "type": "chat",
+      "purpose": "Answers questions."
+    },
+    {
+      "id": "jobs",
+      "type": "long-render",
+      "purpose": "Jobs.",
+      "constraints": {
+        "for": [
+          "chat"
+        ]
+      }
+    },
+    {
+      "id": "jobs2",
+      "type": "long-render",
+      "purpose": "Jobs of jobs.",
+      "constraints": {
+        "for": [
+          "jobs"
+        ]
+      }
+    }
+  ]
+}

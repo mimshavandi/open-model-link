@@ -1,0 +1,49 @@
+{
+  "oml": "0.1",
+  "app": {
+    "name": "Story Voices",
+    "developer": "Example Studio",
+    "version": "1.4.0",
+    "url": "https://example.com/story-voices"
+  },
+  "purpose": "Reads your stories aloud in voices you choose.",
+  "capabilities": [
+    {
+      "id": "narrator",
+      "type": "text-to-speech",
+      "required": true,
+      "purpose": "Reads chapters aloud.",
+      "constraints": {
+        "languages": [
+          "en",
+          "de"
+        ],
+        "streaming": true
+      }
+    },
+    {
+      "id": "my-voice",
+      "type": "voice-clone",
+      "required": false,
+      "purpose": "Lets you narrate in your own voice.",
+      "constraints": {
+        "languages": [
+          "en"
+        ]
+      }
+    },
+    {
+      "id": "book-render",
+      "type": "long-render",
+      "required": false,
+      "purpose": "Renders a whole book while your computer is idle.",
+      "constraints": {
+        "for": [
+          "narrator",
+          "my-voice"
+        ],
+        "max_job_hours": 12
+      }
+    }
+  ]
+}

@@ -54,7 +54,7 @@ The specification comes first. Code follows, in this order:
 1. **A Rust core crate** for the protocol, pairing and transport, with [UniFFI](https://github.com/mozilla/uniffi-rs) (MPL-2.0) bindings for a **Swift package**, **Kotlin/Android** and **Python**. TypeScript later.
 2. **A Rust host crate** that runtimes embed to become hosts.
 3. **An adapter** that puts Open Model Link in front of an existing runtime with an OpenAI-compatible server, such as [Ollama](https://github.com/ollama/ollama) (MIT) or [llama.cpp](https://github.com/ggml-org/llama.cpp)'s server (MIT).
-4. **A conformance test suite.**
+4. **A conformance test suite.** A first version is in [conformance/](conformance/README.md); it covers part of the Core and Chat profiles.
 
 No packages have been published or names reserved in any package registry.
 
