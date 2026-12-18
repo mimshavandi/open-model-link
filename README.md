@@ -2,7 +2,7 @@
 
 **Status: v0.1 draft.** Not stable, not implemented anywhere yet, and expected to change. Comments are welcome as issues.
 
-Open Model Link is a protocol that **connects phones and other devices to inference engines over Wi-Fi or the internet**. An app on your phone, tablet or laptop uses the models running on your own computer: you pair the app with the runtime that hosts your models, approve what it may use, and can take that approval back at any time.
+Open Model Link is a protocol that **connects phones and other devices to inference engines over Wi-Fi or the internet**. In this specification the inference engine's side is called the **host**. An app on your phone, tablet or laptop uses the models running on your own computer: you pair the app with the runtime that hosts your models, approve what it may use, and can take that approval back at any time.
 
 ```
   Phone or laptop                                   Your computer

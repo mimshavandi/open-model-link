@@ -4,7 +4,7 @@
 
 ## 0.1 What Open Model Link is
 
-Open Model Link (OML) is a protocol that **connects phones and other devices to inference engines over Wi-Fi or the internet**. It lets an application on a phone, tablet or computer use AI models that run on a person's own computer. The person pairs the app with the runtime that hosts their models, approves what the app may use, and can take that approval back at any time.
+Open Model Link (OML) is a protocol that **connects phones and other devices to inference engines over Wi-Fi or the internet**. In this specification the inference engine's side is called the **host**. It lets an application on a phone, tablet or computer use AI models that run on a person's own computer. The person pairs the app with the runtime that hosts their models, approves what the app may use, and can take that approval back at any time.
 
 It exists because:
 

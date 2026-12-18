@@ -35,26 +35,25 @@
 {
   "capabilities": [
     {
-      "id": "narrator",
-      "type": "text-to-speech",
+      "id": "assistant",
+      "type": "chat",
       "models": [
         {
-          "id": "kokoro-82m",
-          "name": "Kokoro 82M",
+          "id": "example-chat-8b",
+          "name": "Example Chat 8B",
           "runs_on": "this_computer",
           "loaded": true,
-          "fit": { "rating": "good", "memory_required_bytes": 400000000,
+          "fit": { "rating": "good", "memory_required_bytes": 6000000000,
                    "memory_available_bytes": 12000000000,
-                   "speed": { "realtime_factor": 18.0 }, "measured": true },
+                   "speed": { "tokens_per_second": 24.0 }, "measured": true },
           "languages": ["en", "de"],
-          "voices": [ { "id": "af_heart", "name": "Heart", "languages": ["en"] } ],
-          "output_formats": ["audio/wav", "audio/ogg; codecs=opus"]
+          "context_tokens": 32768
         }
       ],
       "status": "ready"
     },
-    { "id": "my-voice", "type": "voice-clone", "models": [], "status": "missing",
-      "host_link": "examplehost://models/add?capability=voice-clone" }
+    { "id": "search", "type": "embeddings", "models": [], "status": "missing",
+      "host_link": "examplehost://models/add?capability=embeddings" }
   ]
 }
 ```
@@ -138,10 +137,10 @@ Errors use the OpenAI error shape, with OML details in `oml`:
   "error": {
     "type": "capability_missing",
     "code": "capability_missing",
-    "message": "Your computer has no text-to-speech model yet.",
+    "message": "Your computer has no embeddings model yet.",
     "param": null,
-    "oml": { "capability": { "id": "narrator", "type": "text-to-speech" },
-             "host_link": "examplehost://models/add?capability=text-to-speech" }
+    "oml": { "capability": { "id": "search", "type": "embeddings" },
+             "host_link": "examplehost://models/add?capability=embeddings" }
   }
 }
 ```
