@@ -31,4 +31,9 @@ A conforming host:
 
 ## 7.3 Test suite
 
-A conformance test suite is planned (see the roadmap in the [README](../README.md#roadmap)). Until it exists, conformance is self-declared.
+A first version of a conformance test suite is in [conformance/](../conformance/README.md). It checks:
+
+- manifests against the schema and the rules in [03-manifest.md §3.1](03-manifest.md#31-what-the-manifest-is) that the schema can't express, and that [schemas/openapi.yaml](../schemas/openapi.yaml) and the JSON examples in this specification agree;
+- part of the Core and Chat profiles against a running host: the read endpoints, the error shape and types of [04-api.md §4.9](04-api.md#49-errors), grant checks, revocation, chat completions with streaming, embeddings, and requirements 4, 5 and 6 of §7.2.
+
+The suite reaches the host through a loopback test binding that a host offers only in an explicit test mode. That binding is not part of the protocol. So pairing, the check phrase, the transport, relays and the user interface are not tested, nor are requirements 1, 2, 3, 7 and 8 of §7.2, nor the Audio, Jobs and Media profiles beyond a few checks. Those remain self-declared. The suite's README lists what it covers, section by section.

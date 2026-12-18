@@ -1,0 +1,121 @@
+{
+  "oml": "0.1",
+  "app": {
+    "name": "Fixture App",
+    "developer": "Example Developer",
+    "version": "2.0",
+    "url": "https://example.org/app"
+  },
+  "purpose": "A manifest fixture for the conformance suite.",
+  "capabilities": [
+    {
+      "id": "chat",
+      "type": "chat",
+      "required": true,
+      "purpose": "Chat.",
+      "constraints": {
+        "languages": [
+          "en",
+          "pt-BR"
+        ],
+        "allow_remote": false,
+        "min_context_tokens": 8192,
+        "tool_calls": true,
+        "json_output": true
+      }
+    },
+    {
+      "id": "see",
+      "type": "vision",
+      "purpose": "Describes photos.",
+      "constraints": {
+        "image_input_formats": [
+          "image/png",
+          "image/jpeg"
+        ]
+      }
+    },
+    {
+      "id": "embed",
+      "type": "embeddings",
+      "purpose": "Search.",
+      "constraints": {
+        "dimensions": 768,
+        "min_input_tokens": 512
+      }
+    },
+    {
+      "id": "listen",
+      "type": "speech-to-text",
+      "purpose": "Transcribes.",
+      "constraints": {
+        "timestamps": "word",
+        "diarization": true,
+        "streaming": false,
+        "input_formats": [
+          "audio/wav"
+        ]
+      }
+    },
+    {
+      "id": "speak",
+      "type": "text-to-speech",
+      "purpose": "Speaks.",
+      "constraints": {
+        "output_formats": [
+          "audio/wav"
+        ],
+        "min_sample_rate_hz": 24000
+      }
+    },
+    {
+      "id": "clone",
+      "type": "voice-clone",
+      "purpose": "Clones.",
+      "constraints": {
+        "min_reference_seconds": 5,
+        "max_reference_seconds": 30.5,
+        "output_formats": [
+          "audio/wav"
+        ]
+      }
+    },
+    {
+      "id": "draw",
+      "type": "image",
+      "purpose": "Draws.",
+      "constraints": {
+        "max_width": 1024,
+        "max_height": 1024,
+        "operations": [
+          "generate",
+          "edit"
+        ]
+      }
+    },
+    {
+      "id": "song",
+      "type": "music",
+      "purpose": "Songs.",
+      "constraints": {
+        "max_duration_seconds": 240,
+        "vocals": true,
+        "lyrics": true
+      }
+    },
+    {
+      "id": "jobs",
+      "type": "long-render",
+      "purpose": "Long work.",
+      "constraints": {
+        "for": [
+          "speak",
+          "song",
+          "listen"
+        ],
+        "max_job_hours": 2.5,
+        "background": true
+      }
+    }
+  ]
+}

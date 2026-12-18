@@ -1,0 +1,90 @@
+{
+  "missing-oml.json": {
+    "rule": "schema",
+    "why": "oml is required"
+  },
+  "wrong-version.json": {
+    "rule": "schema",
+    "why": "oml must be 0.1"
+  },
+  "extra-top-level-member.json": {
+    "rule": "schema",
+    "why": "no other top-level members"
+  },
+  "empty-app-name.json": {
+    "rule": "schema",
+    "why": "app.name needs at least one character"
+  },
+  "url-not-https.json": {
+    "rule": "schema",
+    "why": "app.url must be https"
+  },
+  "capability-id-underscore.json": {
+    "rule": "schema",
+    "why": "ids are letters, digits and -"
+  },
+  "capability-id-too-long.json": {
+    "rule": "schema",
+    "why": "ids are at most 32 characters"
+  },
+  "no-capabilities.json": {
+    "rule": "schema",
+    "why": "at least one capability"
+  },
+  "extra-capability-member.json": {
+    "rule": "schema",
+    "why": "an app can't name models"
+  },
+  "capability-purpose-null.json": {
+    "rule": "schema",
+    "why": "purpose is a string"
+  },
+  "long-render-without-for.json": {
+    "rule": "schema",
+    "why": "long-render needs constraints.for"
+  },
+  "bad-language-tag.json": {
+    "rule": "schema",
+    "why": "BCP 47 tags use -, not _"
+  },
+  "chat-min-context-zero.json": {
+    "rule": "schema",
+    "why": "min_context_tokens is at least 1"
+  },
+  "image-unknown-operation.json": {
+    "rule": "schema",
+    "why": "operations are generate and edit"
+  },
+  "too-many-capabilities.json": {
+    "rule": "schema",
+    "why": "at most 32 capabilities"
+  },
+  "duplicate-capability-id.json": {
+    "rule": "rule",
+    "why": "spec/03-manifest.md 3.1: the same capability id twice"
+  },
+  "long-render-unknown-target.json": {
+    "rule": "rule",
+    "why": "spec/03-manifest.md 3.1: for names an id not in the manifest"
+  },
+  "long-render-targets-long-render.json": {
+    "rule": "rule",
+    "why": "spec/03-manifest.md 3.1: for names another long-render"
+  },
+  "required-unknown-type.json": {
+    "rule": "rule",
+    "why": "spec/03-manifest.md 3.1 and 3.2: a required capability of a type the host does not know (here: any v0.1 host)"
+  },
+  "duplicate-member-name.json": {
+    "rule": "i-json",
+    "why": "spec/01-pairing.md 1.3 and 03 3.1: duplicate member names are not I-JSON"
+  },
+  "lone-surrogate.json": {
+    "rule": "i-json",
+    "why": "a lone surrogate is not I-JSON"
+  },
+  "integer-too-large.json": {
+    "rule": "i-json",
+    "why": "integers beyond 2^53-1 are not I-JSON"
+  }
+}

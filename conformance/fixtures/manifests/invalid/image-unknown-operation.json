@@ -1,0 +1,19 @@
+{
+  "oml": "0.1",
+  "app": {
+    "name": "Fixture App"
+  },
+  "purpose": "A manifest fixture for the conformance suite.",
+  "capabilities": [
+    {
+      "id": "draw",
+      "type": "image",
+      "purpose": "Draws.",
+      "constraints": {
+        "operations": [
+          "upscale"
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,35 @@
+"""Requirements this suite does not test. They stay self-declared.
+
+Each is listed as a skipped test so the gap shows in every run. See the
+coverage table in conformance/README.md.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+TRANSPORT = "needs the real iroh transport, which the suite does not speak yet"
+UI = "needs a person at the host's screen; not testable over the API"
+
+NOT_COVERED = [
+    ("§7.1 Core: pairing offer, proof, POST /oml/v0/pair (spec/01 §1.2-1.3)", TRANSPORT),
+    ("§7.1 Core: check phrase (spec/01 §1.3 step 5)", TRANSPORT),
+    ("§7.1 Core: approval screen (spec/01 §1.4)", UI),
+    ("§7.1 Core: transport: iroh, ALPN oml/0.1, no 0-RTT, Host is the endpoint id (spec/02 §2.1, §2.6)", TRANSPORT),
+    ("§7.1 Core: same-network path with no relay or outside server (spec/02 §2.2)", TRANSPORT),
+    ("§7.1 Core: local discovery and relays (spec/02 §2.3-2.4)", TRANSPORT),
+    ("§7.1 Core: security rules of spec/06 beyond what the API shows", "mostly about host internals"),
+    ("§7.2.1 local network with relays and address lookup off; no port mapping", TRANSPORT),
+    ("§7.2.2 never downloads or enables a model because an app asked", "an absence of action; not observable over the API"),
+    ("§7.2.3 shows only matching models at pairing, never too_large", UI),
+    ("§7.2.7 deletes an app's results and voices when its grant ends", "needs Audio or Jobs checks; not yet covered"),
+    ("§7.2.8 keeps the user's own data out of every app's reach", "host internals; only partly observable"),
+    ("spec/03 §3.4: manifest updates, narrowing and widening (POST /oml/v0/grant/manifest)", "not yet covered"),
+    ("spec/05 §5.4: per-app limits rate_limited and queue_full", "not yet covered"),
+    ("spec/02 §2.6: cancelling a request by closing its stream stops the work", "not observable over the loopback binding"),
+]
+
+
+@pytest.mark.parametrize("requirement,why", NOT_COVERED, ids=[r for r, _ in NOT_COVERED])
+def test_not_covered(requirement, why):
+    pytest.skip(f"not covered: {why}")

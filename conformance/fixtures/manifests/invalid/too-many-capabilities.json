@@ -1,0 +1,174 @@
+{
+  "oml": "0.1",
+  "app": {
+    "name": "Fixture App"
+  },
+  "purpose": "A manifest fixture for the conformance suite.",
+  "capabilities": [
+    {
+      "id": "c0",
+      "type": "chat",
+      "purpose": "Chat."
+    },
+    {
+      "id": "c1",
+      "type": "chat",
+      "purpose": "Chat."
+    },
+    {
+      "id": "c2",
+      "type": "chat",
+      "purpose": "Chat."
+    },
+    {
+      "id": "c3",
+      "type": "chat",
+      "purpose": "Chat."
+    },
+    {
+      "id": "c4",
+      "type": "chat",
+      "purpose": "Chat."
+    },
+    {
+      "id": "c5",
+      "type": "chat",
+      "purpose": "Chat."
+    },
+    {
+      "id": "c6",
+      "type": "chat",
+      "purpose": "Chat."
+    },
+    {
+      "id": "c7",
+      "type": "chat",
+      "purpose": "Chat."
+    },
+    {
+      "id": "c8",
+      "type": "chat",
+      "purpose": "Chat."
+    },
+    {
+      "id": "c9",
+      "type": "chat",
+      "purpose": "Chat."
+    },
+    {
+      "id": "c10",
+      "type": "chat",
+      "purpose": "Chat."
+    },
+    {
+      "id": "c11",
+      "type": "chat",
+      "purpose": "Chat."
+    },
+    {
+      "id": "c12",
+      "type": "chat",
+      "purpose": "Chat."
+    },
+    {
+      "id": "c13",
+      "type": "chat",
+      "purpose": "Chat."
+    },
+    {
+      "id": "c14",
+      "type": "chat",
+      "purpose": "Chat."
+    },
+    {
+      "id": "c15",
+      "type": "chat",
+      "purpose": "Chat."
+    },
+    {
+      "id": "c16",
+      "type": "chat",
+      "purpose": "Chat."
+    },
+    {
+      "id": "c17",
+      "type": "chat",
+      "purpose": "Chat."
+    },
+    {
+      "id": "c18",
+      "type": "chat",
+      "purpose": "Chat."
+    },
+    {
+      "id": "c19",
+      "type": "chat",
+      "purpose": "Chat."
+    },
+    {
+      "id": "c20",
+      "type": "chat",
+      "purpose": "Chat."
+    },
+    {
+      "id": "c21",
+      "type": "chat",
+      "purpose": "Chat."
+    },
+    {
+      "id": "c22",
+      "type": "chat",
+      "purpose": "Chat."
+    },
+    {
+      "id": "c23",
+      "type": "chat",
+      "purpose": "Chat."
+    },
+    {
+      "id": "c24",
+      "type": "chat",
+      "purpose": "Chat."
+    },
+    {
+      "id": "c25",
+      "type": "chat",
+      "purpose": "Chat."
+    },
+    {
+      "id": "c26",
+      "type": "chat",
+      "purpose": "Chat."
+    },
+    {
+      "id": "c27",
+      "type": "chat",
+      "purpose": "Chat."
+    },
+    {
+      "id": "c28",
+      "type": "chat",
+      "purpose": "Chat."
+    },
+    {
+      "id": "c29",
+      "type": "chat",
+      "purpose": "Chat."
+    },
+    {
+      "id": "c30",
+      "type": "chat",
+      "purpose": "Chat."
+    },
+    {
+      "id": "c31",
+      "type": "chat",
+      "purpose": "Chat."
+    },
+    {
+      "id": "c32",
+      "type": "chat",
+      "purpose": "Chat."
+    }
+  ]
+}
