@@ -1,0 +1,5 @@
+# Open Model Link's site is public: all crawlers are welcome.
+User-agent: *
+Allow: /
+
+Sitemap: https://openmodellink.tech/sitemap.xml
