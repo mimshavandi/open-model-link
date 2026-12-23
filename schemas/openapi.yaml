@@ -204,7 +204,9 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ChatCompletion' }
             text/event-stream:
-              schema: { type: string }
+              schema:
+                type: string
+                description: 'Server-sent events. Each data line is a ChatCompletionChunk, and the stream ends with "data: [DONE]" (spec/04-api.md §4.4, §4.5).'
         default: { $ref: '#/components/responses/Error' }
   /v1/embeddings:
     post:
@@ -736,6 +738,7 @@ components:
                     properties:
                       type: { const: text }
                       text: { type: string }
+                    additionalProperties: { type: 'null' }
                   - type: object
                     required: [type, image_url]
                     properties:
@@ -745,9 +748,12 @@ components:
                         required: [url]
                         properties:
                           url: { type: string, pattern: '^data:' }
+                        additionalProperties: { type: 'null' }
+                    additionalProperties: { type: 'null' }
         name: { type: string }
         tool_calls: { type: array, items: { type: object } }
         tool_call_id: { type: string }
+      additionalProperties: { type: 'null' }
     ChatCompletionRequest:
       type: object
       required: [model, messages]
@@ -762,6 +768,7 @@ components:
           type: object
           properties:
             include_usage: { type: boolean }
+          additionalProperties: { type: 'null' }
         max_completion_tokens: { type: integer, minimum: 1 }
         max_tokens: { type: integer, minimum: 1 }
         temperature: { type: number, minimum: 0, maximum: 2 }
@@ -794,7 +801,7 @@ components:
         user: { type: string, description: Ignored. }
         metadata: { type: object, description: Ignored. }
         store: { type: boolean, description: Ignored; the host never stores a request because of it. }
-      additionalProperties: false
+      additionalProperties: { type: 'null' }
     ChatCompletion:
       type: object
       required: [id, object, created, model, choices]
@@ -813,6 +820,33 @@ components:
               message: { $ref: '#/components/schemas/ChatMessage' }
               finish_reason: { enum: [stop, length, tool_calls, content_filter] }
         usage: { $ref: '#/components/schemas/Usage' }
+    ChatCompletionChunk:
+      type: object
+      description: One data line of a streamed chat completion (spec/04-api.md §4.5).
+      required: [id, object, created, model, choices]
+      properties:
+        id: { type: string }
+        object: { const: chat.completion.chunk }
+        created: { type: integer }
+        model: { type: string }
+        choices:
+          type: array
+          items:
+            type: object
+            required: [index, delta, finish_reason]
+            properties:
+              index: { type: integer }
+              delta:
+                type: object
+                properties:
+                  role: { enum: [assistant] }
+                  content: { type: [string, 'null'] }
+                  tool_calls: { type: array, items: { type: object } }
+              finish_reason: { enum: [stop, length, tool_calls, content_filter, null] }
+        usage:
+          oneOf:
+            - { $ref: '#/components/schemas/Usage' }
+            - { type: 'null' }
     Usage:
       type: object
       properties:
@@ -912,10 +946,28 @@ components:
     ErrorBody:
       type: object
       required: [type, message]
+      description: The details each type requires (spec/04-api.md §4.9, "Required details").
+      allOf:
+        - if: { properties: { type: { enum: [manifest_invalid, unsupported_parameter] } } }
+          then: { required: [param], properties: { param: { type: string } } }
+        - if: { properties: { type: { const: capability_missing } } }
+          then: { required: [oml], properties: { oml: { required: [capability] } } }
+        - if: { properties: { type: { const: model_unavailable } } }
+          then: { required: [oml], properties: { oml: { required: [reason] } } }
+        - if: { properties: { type: { const: rate_limited } } }
+          then: { required: [oml], properties: { oml: { required: [limit] } } }
+        - if: { properties: { type: { const: queue_busy } } }
+          then: { required: [oml], properties: { oml: { required: [position, estimated_wait_ms] } } }
+        - if: { properties: { type: { const: payload_too_large } } }
+          then: { required: [oml], properties: { oml: { required: [max_bytes] } } }
+        - if: { properties: { type: { const: cancelled } } }
+          then: { required: [oml], properties: { oml: { required: [cancelled_by] } } }
       properties:
         type:
           enum:
             - invalid_request
+            - unknown_endpoint
+            - method_not_allowed
             - manifest_invalid
             - unsupported_parameter
             - pairing_failed

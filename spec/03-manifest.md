@@ -8,7 +8,7 @@ The manifest is a JSON document in which the app declares **what it needs**: the
 
 The JSON Schema is [schemas/manifest.schema.json](../schemas/manifest.schema.json). A host MUST also reject, with `manifest_invalid`, a manifest that:
 
-- does not validate against the schema, or is not I-JSON;
+- does not validate against the schema, or is not I-JSON. Validating means checking the schema's assertions; `format` is an annotation in JSON Schema 2020-12 and is not checked. What a value must look like is given by assertions instead: `app.url` by its `pattern`, an `https://` URL with a host name, an optional port, and no user name or spaces;
 - uses the same capability `id` twice;
 - has a `long-render` whose `for` names an id that is not in the manifest, or names another `long-render`;
 - marks as `required` a capability of a type the host does not know (§3.2).
@@ -96,7 +96,7 @@ Constraints narrow which models can serve a capability. Every constraint is OPTI
 ## 3.4 The manifest bounds the grant
 
 - **The app can never use anything outside its manifest.** A host MUST check every request, not only at pairing:
-  - a capability that is not in the grant (never asked for, or refused by the user), or a model id not bound to the capability, gives `outside_grant`;
+  - a capability that is not in the grant (never asked for, or refused by the user), or a model id not bound to the capability, gives `outside_grant`. So does a `model` that is neither a model id bound to the grant nor a capability id of its manifest, whether or not the host has a model by that name, so that an app can't learn which models the host has outside its grant ([06-security-and-privacy.md](06-security-and-privacy.md));
   - a capability in the grant that has no model bound, or whose bound models were removed, gives `capability_missing` (§3.6).
 - **Narrowing is immediate.** A new manifest sent to `POST /oml/v0/grant/manifest` that **only removes capabilities**, and changes nothing else, takes effect at once. The host MAY tell the user.
 - **Everything else is widening and needs fresh consent:** a new capability, any change to a capability's `type`, `purpose` or constraints, and any change to `app.name`, `app.developer` or `purpose`. The host answers `202 Accepted` with a `pending_id`, and asks the user with the same screen as pairing ([01-pairing.md §1.4](01-pairing.md#14-the-approval-screen)), showing what changes. The grant's `pending_manifest` shows the state; unlike a pairing `pending_id`, this one is not polled on its own. Until the user approves, the old grant applies unchanged.

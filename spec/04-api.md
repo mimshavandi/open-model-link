@@ -8,6 +8,9 @@
 - Bodies are JSON (`application/json`, UTF-8) unless stated. Audio uploads use `multipart/form-data`, like the OpenAI audio API.
 - Paths under `/v1/` follow the OpenAI API's shape, so developers can reuse what they know. Paths under `/oml/v0/` are OML's own.
 - **No silent ignoring.** A host MUST answer `unsupported_parameter` for a request field it does not support, rather than ignore it, except fields this document lists as "ignored". (A v0.1 placeholder; how optional fields are negotiated is open, [08-open-questions.md, Q4](08-open-questions.md#q4-versioning-and-capability-negotiation).)
+  - This applies at every level of the objects this document defines, for example the items of `messages`, their content parts, `stream_options`, `response_format` and the items of `tools`. `param` gives the field's path, for example `messages[2].audio`.
+  - It does not apply inside JSON the app passes as data: the JSON Schemas in `tools[].function.parameters` and `response_format.json_schema`, and `metadata`.
+  - A field whose value is `null` is treated as absent, so that an app can send back a message as an OpenAI-compatible client keeps it (for example with `"refusal": null`).
 - Every request is checked against the grant ([03-manifest.md §3.4](03-manifest.md#34-the-manifest-bounds-the-grant)) and passes through the host's queue ([05-jobs-and-queue.md](05-jobs-and-queue.md)).
 
 | Method and path | Capability | Section |
@@ -93,13 +96,15 @@ For streamed audio (`POST /v1/audio/speech` with `"stream": true`), the body is 
 | `stream`, `stream_options.include_usage` | Supported. |
 | `max_completion_tokens` (and the older `max_tokens`) | Supported. |
 | `temperature`, `top_p`, `stop`, `seed`, `presence_penalty`, `frequency_penalty` | Supported; a host MAY answer `unsupported_parameter` for `presence_penalty` and `frequency_penalty` if its runtime lacks them. |
-| `response_format` | `text`, `json_object`, `json_schema`; JSON formats need the `json_output` constraint in the grant. |
-| `tools`, `tool_choice`, `parallel_tool_calls` | Function tools only, and only if the grant's capability has `tool_calls`. The **app** runs its tools; the host never runs them. |
-| `n` | Only `1`. |
+| `response_format` | `text`, `json_object`, `json_schema`; JSON formats need the `json_output` constraint in the grant, and without it are `outside_grant` (`param` is `response_format`). |
+| `tools`, `tool_choice`, `parallel_tool_calls` | Function tools only, and only if the grant's capability has `tool_calls`; without it they are `outside_grant` (`param` names the field). The **app** runs its tools; the host never runs them. |
+| `n` | Only `1`; another value is `unsupported_parameter` (`param` is `n`). |
 | `user`, `metadata`, `store` | Ignored. A host MUST NOT store a request because `store` is `true`. |
 | Anything else (for example `logprobs`, `audio`, `modalities`, `web_search_options`) | `unsupported_parameter`. |
 
 The response is an OpenAI-shaped `chat.completion` (or `chat.completion.chunk` events when streaming), with `usage` counts. `model` in the response is the model id that actually ran.
+
+When streaming, each `data:` line is one `chat.completion.chunk` (`ChatCompletionChunk` in the OpenAPI file): `id` and `created` are the same in every chunk of a response, and each choice has a `delta` with the new part of the message and a `finish_reason` that stays `null` until its last chunk. With `stream_options.include_usage`, the last chunk before `data: [DONE]` has an empty `choices` and the `usage` counts; other chunks have `"usage": null`.
 
 Remote image URLs (`http:` or `https:`) are refused with `unsupported_parameter`: the host does not fetch content from the internet for an app.
 
@@ -148,21 +153,40 @@ Errors use the OpenAI error shape, with OML details in `oml`:
 | `type` | HTTP | Meaning | `oml` details |
 |---|---|---|---|
 | `invalid_request` | 400 | Malformed request. | |
+| `unknown_endpoint` | 404 | A path this host doesn't serve, including an endpoint of a profile it doesn't implement ([07-conformance.md](07-conformance.md)). | |
+| `method_not_allowed` | 405 | A path this host serves, with a method it doesn't accept there. The response carries an `Allow` header. | |
 | `manifest_invalid` | 400 | The manifest breaks the schema or the rules in [03-manifest.md §3.1](03-manifest.md#31-what-the-manifest-is). | `param` points at the problem |
 | `unsupported_parameter` | 400 | A field this host does not support. | `param` names it. |
 | `pairing_failed` | 401 | Wrong proof, or an expired or cancelled offer. (A refusal or timeout after the proof is accepted is a pairing state, not an error: [01-pairing.md §1.3](01-pairing.md#13-the-pairing-exchange), step 7.) | |
 | `offer_used` | 409 | Another device already used this offer. | |
 | `grant_revoked` | 401 | The grant has ended. Pair again with a fresh offer. | |
-| `outside_grant` | 403 | The request is outside the approved manifest or bound models. | `capability` |
+| `outside_grant` | 403 | The request is outside the approved manifest or bound models. | `capability` where the refusal concerns one capability; `param` names the field where it concerns a field |
 | `consent_required` | 403 | The host needs consent it doesn't have: consent evidence for a voice, or a widening asked again within 24 hours of a refusal. | `retry_after_ms` where it applies |
-| `capability_missing` | 404 | No approved model can serve this capability. | `capability`, `host_link` |
-| `model_unavailable` | 503 | Bound models exist but can't run now (memory, host paused). | `reason`, `retry_after_ms` |
-| `rate_limited` | 429 | A per-app limit was reached, or too many pairing attempts. | `limit`, `retry_after_ms` |
+| `capability_missing` | 404 | No approved model can serve this capability. | `capability`; `host_link` where the host has one |
+| `model_unavailable` | 503 | Bound models exist but can't run now (memory, host paused). | `reason`; `retry_after_ms` where known |
+| `rate_limited` | 429 | A per-app limit was reached, or too many pairing attempts. | `limit`; `retry_after_ms` where known |
 | `queue_busy` | 503 | The estimated wait is longer than the app's `OML-Max-Wait`. | `position`, `estimated_wait_ms` |
-| `queue_full` | 503 | The host is not accepting more work from this app now. | `retry_after_ms` |
+| `queue_full` | 503 | The host is not accepting more work from this app now. | `retry_after_ms` where known |
 | `payload_too_large` | 413 | The request is over the host's size limit. | `max_bytes` |
 | `job_not_found` | 404 | No such job for this grant. | |
 | `cancelled` | 499 | The work was cancelled, by the app or by the user on the host. 499 is not a registered HTTP status; it is used here only for this case. | `cancelled_by` (`app` or `user`) |
 | `internal` | 500 | The host failed. | |
+
+A path the host serves for a capability the grant doesn't include (for example `/v1/audio/speech` on a host with the Audio profile, for an app granted only `chat`) is `outside_grant`, not `unknown_endpoint`. A host never answers `501`: an endpoint it hasn't implemented is one it doesn't serve.
+
+**Required details.** A host MUST include the `oml` details, and `param`, that the table lists for a type. Those marked "where known", "where it applies" or "where the host has one" it MUST include when it has them, and otherwise leaves out.
+
+**Order of checks.** When a request breaks more than one rule, the host MUST answer the error for the first of these checks that fails:
+
+1. `unknown_endpoint`, then `method_not_allowed`: the path and the method;
+2. `payload_too_large`: the request is over the host's size limit;
+3. `invalid_request`: the request can't be read (not JSON, a wrong type, a missing required field);
+4. `outside_grant`: the capability, the model or a grant constraint (03 §3.4, §4.5);
+5. `capability_missing`: the capability is granted but no bound model can serve it (03 §3.6);
+6. `unsupported_parameter`: a field the host doesn't support (§4.1);
+7. `rate_limited`: a per-app limit ([05-jobs-and-queue.md §5.4](05-jobs-and-queue.md#54-per-app-limits));
+8. `model_unavailable`, then `queue_full`, then `queue_busy`: whether the work can be queued now ([05-jobs-and-queue.md §5.1](05-jobs-and-queue.md#51-every-request-is-queued)).
+
+`grant_revoked` comes before all of these: it depends only on the connection ([02-transport.md §2.6](02-transport.md#26-requests-on-the-connection)).
 
 `Retry-After` (seconds) accompanies `rate_limited`, `queue_full` and `model_unavailable` where the host can estimate it. A host MUST NOT put the user's data, other apps' data, or file paths into error messages.
