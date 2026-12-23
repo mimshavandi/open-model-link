@@ -1,11 +1,12 @@
-"""Jobs profile, steps 1 and 2 of conformance/plans/jobs.md: creating a job,
-states and progress, events, cancel, results and deletion, the user's actions
-on the host, and asking for each job (spec/05-jobs-and-queue.md §5.2, §5.4).
+"""Jobs profile, conformance/plans/jobs.md: creating a job, states and progress,
+events, cancel, results and deletion, the user's actions on the host, asking
+for each job, and saved segments across a restart (spec/05-jobs-and-queue.md
+§5.2, §5.4).
 
 Chat jobs only, from the fixture's optional `jobs` and `jobs-ask` roles. Tests
 that need a job to wait, or someone on the host to act, use the optional
-`job-hold`, `job-user` and `job-approval` test-mode controls, and skip without
-them. Numbers in the docstrings are the plan's test numbers.
+`job-hold`, `job-user`, `job-approval` and `restart` test-mode controls, and
+skip without them. Numbers in the docstrings are the plan's test numbers.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ import pytest
 
 from oml_conformance import sse
 from oml_conformance.client import assert_error, assert_json_content_type
-from oml_conformance.controls import JOB_APPROVAL, JOB_HOLD, JOB_USER
+from oml_conformance.controls import JOB_APPROVAL, JOB_HOLD, JOB_USER, RESTART
 from oml_conformance.schemas import assert_valid_component, assert_valid_response
 
 pytestmark = pytest.mark.profile("jobs")
@@ -462,3 +463,35 @@ def test_any_time_never_awaits_approval(jobs, job_cap, made):
     job = create(jobs, job_body(job_cap, 1), made)
     assert job.get("paused_reason") != "awaiting_approval"
     assert get_job(jobs, job["id"]).get("paused_reason") != "awaiting_approval"
+
+
+# --- saved segments across a restart (§5.2.2) -----------------------------------
+
+
+def test_restart_keeps_done_segments(jobs, job_cap, held_jobs, made):
+    """16: after a restart the host resumes the job without rendering done
+    segments again, or marks it failed with host_restarted. Either way, done
+    segments keep their results unchanged."""
+    if not held_jobs.offers(RESTART):
+        pytest.skip("host offers no restart test-mode control")
+    job = create(jobs, job_body(job_cap, 4), made)
+    held_jobs.step_job(job["id"], 2)
+    before = {}
+    for key in ("part-0", "part-1"):
+        r = jobs.get(f"{JOBS}/{job['id']}/segments/{key}")
+        assert r.status == 200, f"{key} is done, so it has a result: {r.describe()}"
+        before[key] = r.json()
+    held_jobs.restart()
+    held_jobs.release_jobs()  # so a host that resumes the job can finish it
+    job = wait_ended(jobs, job["id"])
+    if job["state"] == "failed":
+        err = job.get("error") or {}
+        assert err.get("type") == "internal" and (err.get("oml") or {}).get("reason") == "host_restarted", (
+            f"§5.2.2: a host that can't keep jobs marks them failed with internal/host_restarted, got {err!r}"
+        )
+    else:
+        assert job["state"] == "completed", f"a resumed job runs to completed, got {job['state']!r}"
+    for key, result in before.items():
+        r = jobs.get(f"{JOBS}/{job['id']}/segments/{key}")
+        assert r.status == 200, f"§5.2.2: {key} was done before the restart and keeps its result: {r.describe()}"
+        assert r.json() == result, f"§5.2.2: {key} was rendered again after the restart"

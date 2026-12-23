@@ -21,6 +21,7 @@ REVOKE = "revoke"
 JOB_HOLD = "job-hold"
 JOB_USER = "job-user"
 JOB_APPROVAL = "job-approval"
+RESTART = "restart"
 
 
 class TestControls:
@@ -104,3 +105,8 @@ class TestControls:
             req["start_in_ms"] = start_in_ms
         status, body = self._call("POST", "/job-approval", req)
         assert status == 204, f"job-approval control ({choice}) failed: HTTP {status} {body[:200]!r}"
+
+    def restart(self) -> None:
+        """Restart the host's job runner as after a crash; returns once it accepts requests."""
+        status, body = self._call("POST", "/restart", {})
+        assert status == 204, f"restart control failed: HTTP {status} {body[:200]!r}"
