@@ -69,7 +69,7 @@ They follow the existing ones (README, "Test-mode controls"): optional, under `/
 15. `DELETE /oml/v0/jobs/{id}`: `204`; then `GET` is `job_not_found`, and so is its result.
 
 ### Saved segments (§5.2.2), with the optional `restart` control
-16. With two of four segments done, `restart`: the job either resumes and doesn't render the done ones again, or is `failed` with `error.type` `internal` and `error.oml.reason` `host_restarted`. The suite tells a re-render by the segment's result, which must be unchanged.
+16. With two of four segments done, `restart`: the job either resumes and doesn't render the done ones again, or is `failed` with `error.type` `internal` and `error.oml.reason` `host_restarted`. The job must still be unfinished before the restart. Afterwards it must end within 30 s, and the done segments' results must be unchanged. Only the results are compared, so a re-render that gives the same result isn't caught. The stub host keeps no jobs across a restart, so it covers only the failed branch, not resuming to completed.
 
 ### Asking for each job (§5.4 `ask`), with `jobs-ask` and `job-approval`
 17. A job from `jobs-ask`: `202`, then `paused` with `paused_reason` `awaiting_approval`, and it doesn't start while unanswered, even with `background: true`.

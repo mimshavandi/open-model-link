@@ -485,13 +485,20 @@ def test_any_time_never_awaits_approval(jobs, job_cap, made):
 
 
 def test_restart_keeps_done_segments(jobs, job_cap, held_jobs, made):
-    """16: after a restart the host resumes the job without rendering done
-    segments again, or marks it failed with host_restarted. Either way, done
-    segments keep their results unchanged."""
+    """16: after a restart the host either resumes the job to completed, or
+    marks it failed with internal/host_restarted (§5.2.2). Either way, the
+    segments done before the restart keep their results unchanged. Only the
+    results are compared, so a host that renders a segment again with the
+    same result isn't caught. The stub host keeps no jobs across a restart,
+    so against it only the failed branch runs."""
     if not held_jobs.offers(RESTART):
         pytest.skip("host offers no restart test-mode control")
     job = create(jobs, job_body(job_cap, 4), made)
     held_jobs.step_job(job["id"], 2)
+    pre = get_job(jobs, job["id"])
+    assert pre["state"] not in ENDED, (
+        f"the job must still be unfinished before the restart, or the restart tests nothing; got {pre['state']!r}"
+    )
     before = {}
     for key in ("part-0", "part-1"):
         r = jobs.get(f"{JOBS}/{job['id']}/segments/{key}")
@@ -499,7 +506,10 @@ def test_restart_keeps_done_segments(jobs, job_cap, held_jobs, made):
         before[key] = r.json()
     held_jobs.restart()
     held_jobs.release_jobs()  # so a host that resumes the job can finish it
-    job = wait_ended(jobs, job["id"])
+    job = wait_ended(jobs, job["id"], timeout=30.0)
+    assert job["state"] in ENDED, (
+        f"after the restart the job didn't end within 30 s: it is still {job['state']!r}"
+    )
     if job["state"] == "failed":
         err = job.get("error") or {}
         assert err.get("type") == "internal" and (err.get("oml") or {}).get("reason") == "host_restarted", (
@@ -510,4 +520,4 @@ def test_restart_keeps_done_segments(jobs, job_cap, held_jobs, made):
     for key, result in before.items():
         r = jobs.get(f"{JOBS}/{job['id']}/segments/{key}")
         assert r.status == 200, f"§5.2.2: {key} was done before the restart and keeps its result: {r.describe()}"
-        assert r.json() == result, f"§5.2.2: {key} was rendered again after the restart"
+        assert r.json() == result, f"§5.2.2: {key}'s result changed after the restart"
