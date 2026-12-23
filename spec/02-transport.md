@@ -59,7 +59,7 @@ The authenticated app endpoint id of the connection is the only credential. Afte
 
 - serves requests from an endpoint id with a live grant;
 - serves only `POST /oml/v0/pair` and `/oml/v0/pair/{pending_id}` from other endpoint ids, and only while an offer or a pending request exists for them;
-- answers an endpoint id whose grant has ended with `grant_revoked`, then closes the connection ([01-pairing.md §1.6](01-pairing.md#16-revoking-and-ending-a-grant));
+- answers an endpoint id whose grant has ended with `grant_revoked`, then closes the connection, for as long as it keeps that endpoint id ([01-pairing.md §1.6](01-pairing.md#16-revoking-and-ending-a-grant): at least 24 hours, at most 30 days);
 - closes any other connection at once, without an answer.
 
 In v0.1 there is no other binding. Whether a plain HTTPS binding on the local network should also be allowed, for clients that can't run QUIC, is open ([08-open-questions.md, Q2](08-open-questions.md#q2-plain-https-on-the-local-network)).

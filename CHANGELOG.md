@@ -15,4 +15,8 @@ First public draft:
 - JSON Schema for the manifest and an OpenAPI 3.1 description of the API.
 - a first conformance test suite (`conformance/`): static manifest and schema checks, and part of the Core and Chat profiles against a host in test mode, over a loopback test binding that is not part of the protocol.
 
+Proposed clarifications before release:
+
+- a revoked or ended grant: requests waiting or running when it ends are answered `grant_revoked`, and the host answers `grant_revoked` for at least 24 hours (at most 30 days) after the grant ends (01 §1.6, 02 §2.6).
+
 Editorial changes before release: the README and overview define OML as a protocol that connects phones and other devices to inference engines over Wi-Fi or the internet; examples use chat and embeddings; open question Q3 is grouped as capability-specific (audio profile), keeping its number.
