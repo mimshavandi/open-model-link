@@ -75,6 +75,7 @@ def test_null_estimate_when_unknown(primary, chat_cap, controls, held_queue):
     assert item["estimated_wait_ms"] is None, (
         f"the host has no estimate, so estimated_wait_ms must be null, got {item['estimated_wait_ms']!r}"
     )
+    assert item.get("basis", "missing") is None, f"§5.2.2: basis is null when the estimate is, got {item.get('basis')!r}"
     controls.release_queue()
     assert bg.join(10), "the request did not finish after the queue was released"
     assert bg.error is None, repr(bg.error)

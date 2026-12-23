@@ -18,7 +18,7 @@
             "type": "chat",
             "required": true,
             "purpose": "Answers test prompts.",
-            "constraints": { "languages": ["en"] }
+            "constraints": { "languages": ["en"], "tool_calls": true, "json_output": true }
           },
           {
             "id": "chat-unbound",
