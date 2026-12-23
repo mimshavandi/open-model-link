@@ -118,6 +118,54 @@
         "run_on_battery": false
       },
       "expires_at": null
+    },
+    "jobs": {
+      "app_id": "bfa0474fecf7a4ba2407dfca100fd8b83c41749d5448186d614c32fb4b4f543e",
+      "manifest": {
+        "oml": "0.1",
+        "app": {
+          "name": "Conformance Jobs",
+          "developer": "OML conformance suite",
+          "version": "0.1.0"
+        },
+        "purpose": "Exercises the Jobs profile.",
+        "capabilities": [
+          {
+            "id": "chat",
+            "type": "chat",
+            "required": true,
+            "purpose": "Answers test prompts."
+          },
+          {
+            "id": "render",
+            "type": "long-render",
+            "purpose": "Runs test prompts as jobs.",
+            "constraints": {
+              "for": [
+                "chat"
+              ],
+              "background": true,
+              "max_job_hours": 1
+            }
+          }
+        ]
+      },
+      "capabilities": {
+        "chat": [
+          "echo-1"
+        ],
+        "render": []
+      },
+      "limits": {
+        "requests_per_minute": 600,
+        "max_concurrent_requests": 8,
+        "max_queued_jobs": 2,
+        "max_job_segments": 4,
+        "max_job_hours": 1,
+        "long_jobs_window": "any_time",
+        "run_on_battery": true
+      },
+      "expires_at": null
     }
   },
   "no_grant_app_id": "332683256cc1277f5fe2e5a5f5fc4a660977c3b91633f9d2468914d0e1e3d4d3"

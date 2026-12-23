@@ -34,6 +34,7 @@ import base64
 import hashlib
 import itertools
 import json
+import re
 import socket
 import struct
 import sys
@@ -64,6 +65,9 @@ ERROR_STATUS = {
     "capability_missing": 404,
     "queue_busy": 503,
     "payload_too_large": 413,
+    "rate_limited": 429,
+    "queue_full": 503,
+    "job_not_found": 404,
     "internal": 500,
 }
 
@@ -87,6 +91,11 @@ CHAT_SUPPORTED = {
     "n",
 }
 CHAT_IGNORED = {"user", "metadata", "store"}
+JOB_PATH = re.compile(r"^/oml/v0/jobs/([^/]+)(?:/(cancel|events)|/segments/([^/]+))?$")
+JOB_KEY = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+JOB_FIELDS = {"capability", "model", "kind", "title", "segments", "output", "options"}
+JOB_KINDS = {"speech", "transcription", "chat", "image", "music"}
+JOB_EVENT_WAIT_S = 60.0
 MESSAGE_FIELDS = {"role", "content", "name", "tool_calls", "tool_call_id"}
 ROLES = {"system", "developer", "user", "assistant", "tool"}
 EMBED_FIELDS = {"model", "input", "encoding_format", "dimensions"}
@@ -160,6 +169,8 @@ class State:
         self.hold_position = 1
         self.queue: dict[str, list[dict[str, Any]]] = {}
         self.ids = itertools.count(1)
+        self.jobs: dict[str, dict[str, Any]] = {}
+        self.job_hold = False
 
     def end_grant(self, app_id: str) -> bool:
         with self.cond:
@@ -168,6 +179,9 @@ class State:
                 return False
             g.ended = True
             self.queue.pop(app_id, None)
+            # spec/01-pairing.md §1.6: the app's jobs and results go with the grant.
+            for job_id in [j for j, job in self.jobs.items() if job["app_id"] == app_id]:
+                del self.jobs[job_id]
             self.cond.notify_all()
             return True
 
@@ -304,7 +318,7 @@ class Handler(BaseHTTPRequestHandler):
     def _admin(self, method: str, path: str) -> None:
         st = self.state
         if method == "GET" and path == "/oml-test/v0/controls":
-            self._send_json(200, {"controls": ["queue-hold", "revoke"]})
+            self._send_json(200, {"controls": ["queue-hold", "revoke", "job-hold"]})
         elif method == "POST" and path == "/oml-test/v0/queue-hold":
             body = self._json_body()
             with st.cond:
@@ -319,6 +333,28 @@ class Handler(BaseHTTPRequestHandler):
                 st.hold_active = False
                 st.cond.notify_all()
             self._send_empty(204)
+        elif method == "POST" and path == "/oml-test/v0/job-hold":
+            self._read_body()
+            with st.cond:
+                st.job_hold = True
+            self._send_empty(204)
+        elif method == "DELETE" and path == "/oml-test/v0/job-hold":
+            self._read_body()
+            with st.cond:
+                st.job_hold = False
+                for job in st.jobs.values():
+                    self._render(job, len(job["segments"]))
+            self._send_empty(204)
+        elif method == "POST" and path == "/oml-test/v0/job-step":
+            body = self._json_body()
+            with st.cond:
+                job = st.jobs.get(str(body.get("job_id")))
+                if job is not None:
+                    self._render(job, int(body.get("segments", 1)))
+            if job is None:
+                self._send_json(404, {"error": "no such job"})
+            else:
+                self._send_empty(204)
         elif method == "POST" and path == "/oml-test/v0/revoke":
             body = self._json_body()
             if st.end_grant(str(body.get("app_id"))):
@@ -330,22 +366,39 @@ class Handler(BaseHTTPRequestHandler):
 
     # --- API ------------------------------------------------------------------
 
-    def _route(self, method: str, path: str, grant: Grant) -> None:
-        routes = {
-            ("GET", "/oml/v0/host"): self._host,
-            ("GET", "/oml/v0/grant"): self._grant,
-            ("DELETE", "/oml/v0/grant"): self._end_grant,
-            ("GET", "/oml/v0/capabilities"): self._capabilities,
-            ("GET", "/oml/v0/queue"): self._queue,
-            ("GET", "/v1/models"): self._models,
-            ("POST", "/v1/chat/completions"): self._chat,
-            ("POST", "/v1/embeddings"): self._embeddings,
+    def _methods_for(self, path: str) -> dict[str, Any]:
+        """The handlers a path has, by method; empty if the stub doesn't serve it."""
+        fixed = {
+            "/oml/v0/host": {"GET": self._host},
+            "/oml/v0/grant": {"GET": self._grant, "DELETE": self._end_grant},
+            "/oml/v0/capabilities": {"GET": self._capabilities},
+            "/oml/v0/queue": {"GET": self._queue},
+            "/v1/models": {"GET": self._models},
+            "/v1/chat/completions": {"POST": self._chat},
+            "/v1/embeddings": {"POST": self._embeddings},
+            "/oml/v0/jobs": {"GET": self._list_jobs, "POST": self._create_job},
         }
-        handler = routes.get((method, path))
+        if path in fixed:
+            return fixed[path]
+        m = JOB_PATH.match(path)
+        if m is None:
+            return {}
+        job_id, sub, key = m.groups()
+        if key is not None:
+            return {"GET": lambda g: self._segment_result(g, job_id, key)}
+        if sub is None:
+            return {"GET": lambda g: self._get_job(g, job_id), "DELETE": lambda g: self._delete_job(g, job_id)}
+        if sub == "cancel":
+            return {"POST": lambda g: self._cancel_job(g, job_id)}
+        return {"GET": lambda g: self._job_events(g, job_id)}
+
+    def _route(self, method: str, path: str, grant: Grant) -> None:
+        methods = self._methods_for(path)
+        handler = methods.get(method)
         if handler is None:
             # spec/04-api.md §4.9: the path and the method are checked first.
             self._discard_body()
-            allowed = sorted(m for m, p in routes if p == path)
+            allowed = sorted(methods)
             if allowed:
                 raise ApiError(
                     "method_not_allowed", f"{path} does not accept {method}.", headers={"Allow": ", ".join(allowed)}
@@ -360,7 +413,7 @@ class Handler(BaseHTTPRequestHandler):
                 "name": "OML conformance stub",
                 "implementation": {"name": "oml-conformance-stub", "version": "0.1.0"},
                 "versions": ["0.1"],
-                "profiles": ["core", "chat"],
+                "profiles": ["core", "chat", "jobs"],
                 "relay": None,
                 "max_request_bytes": MAX_REQUEST_BYTES,
                 "job_result_retention_seconds": 86400,
@@ -753,6 +806,249 @@ class Handler(BaseHTTPRequestHandler):
             200,
             {"object": "list", "data": data, "model": model, "usage": {"prompt_tokens": tokens, "total_tokens": tokens}},
         )
+
+    # --- jobs (spec/05-jobs-and-queue.md §5.2), chat kind only ----------------
+    #
+    # Segments run at once, unless the job-hold control holds them; then
+    # job-step runs them one by one. Events are kept per job, so an event
+    # stream sends what happens after it opens.
+
+    @staticmethod
+    def _prefixed(i: int, check: Any, body: dict[str, Any]) -> None:
+        """Run a chat check on a segment's input, with `param` as its path in the job."""
+        try:
+            check(body)
+        except ApiError as e:
+            if e.param:
+                e.param = f"segments[{i}].input.{e.param}"
+            raise
+
+    def _create_job(self, grant: Grant) -> None:
+        st = self.state
+        body = {k: v for k, v in self._json_body().items() if v is not None}
+        # invalid_request
+        if not isinstance(body.get("capability"), str) or not body["capability"]:
+            raise ApiError("invalid_request", "capability is required.", "capability")
+        if "model" in body and not isinstance(body["model"], str):
+            raise ApiError("invalid_request", "model must be a string.", "model")
+        if body.get("kind") not in JOB_KINDS:
+            raise ApiError("invalid_request", "kind is required.", "kind")
+        segments = body.get("segments")
+        if not isinstance(segments, list) or not segments:
+            raise ApiError("invalid_request", "segments must be a non-empty array.", "segments")
+        keys: set[str] = set()
+        inputs = []
+        for i, seg in enumerate(segments):
+            if not isinstance(seg, dict) or not isinstance(seg.get("input"), dict):
+                raise ApiError("invalid_request", "Each segment needs an input object.", f"segments[{i}]")
+            key = seg.get("key")
+            if not isinstance(key, str) or not JOB_KEY.match(key):
+                raise ApiError("invalid_request", "A segment key is 1 to 128 of A-Z a-z 0-9 . _ -.", f"segments[{i}].key")
+            if key in keys:
+                raise ApiError("invalid_request", "Segment keys must be unique in a job.", f"segments[{i}].key")
+            keys.add(key)
+            inp = self._chat_without_nulls(seg["input"])
+            if body["kind"] == "chat":
+                # A job input has no model (§5.2.1); give the chat check one.
+                self._prefixed(i, self._validate_chat, {**inp, "model": "-"})
+            inputs.append(inp)
+        options = body.get("options", {})
+        if not isinstance(options, dict) or not isinstance(options.get("background", False), bool):
+            raise ApiError("invalid_request", "options must be an object; background a boolean.", "options")
+        # outside_grant
+        cap_id = body["capability"]
+        render = next(
+            (
+                c
+                for c in grant.manifest["capabilities"]
+                if c["type"] == "long-render" and c["id"] in grant.capabilities and cap_id in c["constraints"]["for"]
+            ),
+            None,
+        )
+        if render is None:
+            raise ApiError("outside_grant", "No long-render in this grant covers that capability.", "capability")
+        if options.get("background") and not render["constraints"].get("background"):
+            raise ApiError("outside_grant", "This grant doesn't allow background jobs.", "options.background")
+        found, model = self._resolve(grant, body.get("model", cap_id), {"chat", "vision"})
+        if found != cap_id:
+            raise ApiError("outside_grant", "That model is not bound to this capability.", "model")
+        for i, inp in enumerate(inputs):
+            self._prefixed(i, lambda b: self._chat_constraint(b, grant, cap_id), inp)
+        model = self._require_model(grant, cap_id, model)
+        # unsupported_parameter
+        self._unknown(body, JOB_FIELDS, "")
+        self._unknown(options, {"background"}, "options.")
+        if body["kind"] != "chat":
+            raise ApiError("unsupported_parameter", "This stub runs only chat jobs.", "kind")
+        if "output" in body:
+            raise ApiError("unsupported_parameter", "Chat jobs take no output options.", "output")
+        for i, seg in enumerate(segments):
+            self._unknown(seg, {"key", "input"}, f"segments[{i}].")
+            for k in ("model", "stream"):
+                if k in inputs[i]:
+                    raise ApiError("unsupported_parameter", f"A job input has no {k}.", f"segments[{i}].input.{k}")
+            self._prefixed(i, self._unsupported_chat, {**inputs[i], "model": "-"})
+        # rate_limited, then queue_full: the per-app limits (05 §5.4). Whether a
+        # job that can never fit should get another error is open-model-link#44.
+        if len(segments) > grant.limits["max_job_segments"]:
+            raise ApiError(
+                "rate_limited", "The job has more segments than this app may send.", oml={"limit": "max_job_segments"}
+            )
+        with st.cond:
+            active = [j for j in st.jobs.values() if j["app_id"] == grant.app_id and j["state"] in ("queued", "running")]
+            if len(active) >= grant.limits["max_queued_jobs"]:
+                raise ApiError("queue_full", "This app has as many jobs as it may queue.")
+            job_id = f"job_{next(st.ids)}"
+            job = {
+                "id": job_id,
+                "app_id": grant.app_id,
+                "model": model,
+                "title": body.get("title"),
+                "state": "queued",
+                "cancelled_by": None,
+                "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "ended_at": None,
+                "segments": [
+                    {"key": seg["key"], "state": "queued", "input": inputs[i], "result": None}
+                    for i, seg in enumerate(segments)
+                ],
+                "events": [],
+            }
+            st.jobs[job_id] = job
+            accepted = self._job_json(job)
+            if not st.job_hold:
+                self._render(job, len(job["segments"]))
+        self._send_json(202, accepted)
+
+    @staticmethod
+    def _job_json(job: dict[str, Any]) -> dict[str, Any]:
+        done = sum(1 for s in job["segments"] if s["state"] == "done")
+        total = len(job["segments"])
+        out = {
+            "id": job["id"],
+            "state": job["state"],
+            "created_at": job["created_at"],
+            "ended_at": job["ended_at"],
+            "progress": {"segments_total": total, "segments_done": done, "fraction": done / total},
+            "estimate": {"start_ms": None, "finish_ms": None, "basis": None},
+            "paused_reason": None,
+            "cancelled_by": job["cancelled_by"],
+            "segments": [Handler._segment_json(job, s) for s in job["segments"]],
+        }
+        if job["title"] is not None:
+            out["title"] = job["title"]
+        return out
+
+    @staticmethod
+    def _segment_json(job: dict[str, Any], seg: dict[str, Any]) -> dict[str, Any]:
+        out = {"key": seg["key"], "state": seg["state"]}
+        if seg["state"] == "done":
+            out["result"] = f"/oml/v0/jobs/{job['id']}/segments/{seg['key']}"
+        return out
+
+    def _render(self, job: dict[str, Any], n: int) -> None:
+        """Run up to n queued segments to done. Call with state.cond held."""
+        if job["state"] not in ("queued", "running"):
+            return
+        for seg in [s for s in job["segments"] if s["state"] == "queued"][:n]:
+            words, finish, usage = self._echo(seg["input"])
+            seg["result"] = {
+                "id": f"chatcmpl-stub-{next(self.state.ids)}",
+                "object": "chat.completion",
+                "created": int(time.time()),
+                "model": job["model"],
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": " ".join(words)}, "finish_reason": finish}],
+                "usage": usage,
+            }
+            seg["state"] = "done"
+            job["events"].append(("segment", self._segment_json(job, seg)))
+            progress = self._job_json(job)
+            job["events"].append(("progress", {"progress": progress["progress"], "estimate": progress["estimate"]}))
+        if all(s["state"] == "done" for s in job["segments"]):
+            self._end_job(job, "completed", None)
+        self.state.cond.notify_all()
+
+    def _end_job(self, job: dict[str, Any], state: str, cancelled_by: str | None) -> None:
+        job["state"], job["cancelled_by"] = state, cancelled_by
+        job["ended_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        job["events"].append(("state", self._job_json(job)))
+
+    def _job(self, grant: Grant, job_id: str) -> dict[str, Any]:
+        job = self.state.jobs.get(job_id)
+        if job is None or job["app_id"] != grant.app_id:
+            raise ApiError("job_not_found", "No such job for this app.")
+        return job
+
+    def _list_jobs(self, grant: Grant) -> None:
+        with self.state.cond:
+            jobs = [self._job_json(j) for j in self.state.jobs.values() if j["app_id"] == grant.app_id]
+        self._send_json(200, {"jobs": jobs})
+
+    def _get_job(self, grant: Grant, job_id: str) -> None:
+        with self.state.cond:
+            out = self._job_json(self._job(grant, job_id))
+        self._send_json(200, out)
+
+    def _delete_job(self, grant: Grant, job_id: str) -> None:
+        with self.state.cond:
+            self._job(grant, job_id)
+            del self.state.jobs[job_id]
+            self.state.cond.notify_all()
+        self._send_empty(204)
+
+    def _cancel_job(self, grant: Grant, job_id: str) -> None:
+        self._read_body()
+        with self.state.cond:
+            job = self._job(grant, job_id)
+            if job["state"] in ("queued", "running"):
+                for seg in job["segments"]:
+                    if seg["state"] == "queued":
+                        seg["state"] = "skipped"
+                self._end_job(job, "cancelled", "app")
+                self.state.cond.notify_all()
+            out = self._job_json(job)
+        self._send_json(200, out)
+
+    def _segment_result(self, grant: Grant, job_id: str, key: str) -> None:
+        with self.state.cond:
+            job = self._job(grant, job_id)
+            seg = next((s for s in job["segments"] if s["key"] == key), None)
+            if seg is None or seg["state"] != "done":
+                # The spec has no error for this yet (open-model-link#45). job_not_found is
+                # the table's type for a job resource that isn't there.
+                raise ApiError("job_not_found", "No result for that segment.")
+            result = seg["result"]
+        self._send_json(200, result)
+
+    def _job_events(self, grant: Grant, job_id: str) -> None:
+        st = self.state
+        with st.cond:
+            job = self._job(grant, job_id)
+            sent = len(job["events"])
+            first = self._job_json(job)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self._write_chunk(b"event: state\ndata: " + json.dumps(first).encode() + b"\n\n")
+        deadline = time.monotonic() + JOB_EVENT_WAIT_S
+        ended = first["state"] in ("completed", "failed", "cancelled")
+        while not ended and time.monotonic() < deadline:
+            with st.cond:
+                if job_id not in st.jobs:
+                    break
+                if sent == len(job["events"]):
+                    st.cond.wait(0.5)
+                new = job["events"][sent:]
+                sent += len(new)
+            for name, data in new:
+                self._write_chunk(f"event: {name}\ndata: ".encode() + json.dumps(data).encode() + b"\n\n")
+                if name == "state" and data["state"] in ("completed", "failed", "cancelled"):
+                    ended = True
+        self.wfile.write(b"0\r\n\r\n")
+        self.wfile.flush()
 
 
 class _ThreadingHTTPServer6(ThreadingHTTPServer):

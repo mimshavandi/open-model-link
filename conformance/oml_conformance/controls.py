@@ -18,6 +18,7 @@ from .loopback import parse_loopback_url
 PREFIX = "/oml-test/v0"
 QUEUE_HOLD = "queue-hold"
 REVOKE = "revoke"
+JOB_HOLD = "job-hold"
 
 
 class TestControls:
@@ -74,3 +75,17 @@ class TestControls:
         """Act as the user revoking the app's grant on the host (spec/01-pairing.md §1.6)."""
         status, body = self._call("POST", "/revoke", {"app_id": app_id})
         assert status == 204, f"revoke control failed: HTTP {status} {body[:200]!r}"
+
+    def hold_jobs(self) -> None:
+        """Stop every job's segments from starting until stepped or released."""
+        status, body = self._call("POST", "/job-hold", {})
+        assert status == 204, f"job-hold control failed: HTTP {status} {body[:200]!r}"
+
+    def step_job(self, job_id: str, segments: int = 1) -> None:
+        """While held, let that many of the job's segments run to done."""
+        status, body = self._call("POST", "/job-step", {"job_id": job_id, "segments": segments})
+        assert status == 204, f"job-step control failed: HTTP {status} {body[:200]!r}"
+
+    def release_jobs(self) -> None:
+        status, body = self._call("DELETE", "/job-hold")
+        assert status == 204, f"job-hold release failed: HTTP {status} {body[:200]!r}"

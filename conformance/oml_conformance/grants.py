@@ -72,6 +72,9 @@ class Fixture:
     def __getitem__(self, role: str) -> GrantFixture:
         return self.grants[role]
 
+    def has(self, role: str) -> bool:
+        return role in self.grants
+
 
 def grants_schema_validator() -> Draft202012Validator:
     schema = json.loads(GRANTS_SCHEMA_PATH.read_text(encoding="utf-8"))
@@ -112,6 +115,11 @@ def fixture_problems(data: Any) -> list[str]:
     for role in ("revoke-self", "revoke-user"):
         if not fx[role].bound("chat"):
             problems.append(f"{role}: needs a chat capability with at least one bound model")
+    if "jobs" in fx.grants:
+        jobs = fx["jobs"]
+        renders = [c for c in jobs.manifest["capabilities"] if c["type"] == "long-render" and c["id"] in jobs.capabilities]
+        if not any(set(c["constraints"]["for"]) & set(jobs.bound("chat")) for c in renders):
+            problems.append("jobs: needs an approved long-render whose `for` names a chat capability with a bound model")
     return problems
 
 
