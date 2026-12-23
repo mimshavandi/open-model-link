@@ -76,7 +76,7 @@ They follow the existing ones (README, "Test-mode controls"): optional, under `/
 ### Asking for each job (§5.4 `ask`), with `jobs-ask` and `job-approval`
 17. A job from `jobs-ask`: `202`, then `paused` with `paused_reason` `awaiting_approval`, and it doesn't start while unanswered, even with `background: true`.
 18. `choice: now`: it leaves `awaiting_approval` and runs to `completed`.
-19. `choice: later`: it becomes `paused`/`scheduled`, and not `awaiting_approval`. Whether `estimate.start_ms` must then reflect the chosen time is part of open-model-link#41, so it is only checked if that is decided.
+19. `choice: later`: it becomes `paused`/`scheduled`, and not `awaiting_approval`. `estimate.start_ms` shows the chosen time (05 §5.4); since a host MAY round estimates, only that it is a positive number is checked.
 20. `choice: refuse`: it ends `cancelled` with `cancelled_by` `user`, and has no done segments.
 21. After the person answers, a `state` event arrives. The test reads the stream from the answer on, so a snapshot the host may or may not send when the stream opens doesn't count (05 §5.2.3 doesn't say either way). Event data is checked in test 8.
 22. A job from `jobs` (`any_time`) is never `awaiting_approval`.

@@ -100,7 +100,7 @@ For streamed audio (`POST /v1/audio/speech` with `"stream": true`), the body is 
 | Field | Support |
 |---|---|
 | `model` | REQUIRED; a model id or capability id (§4.2). |
-| `messages` | REQUIRED. Roles `system`, `developer` (treated as `system`), `user`, `assistant`, `tool`. Content is a string or an array of parts: `text`, and `image_url` (data URLs only; `vision` capability required). |
+| `messages` | REQUIRED. Roles `system`, `developer` (treated as `system`), `user`, `assistant`, `tool`. Content is a string or an array of parts: `text`, and `image_url` (data URLs only; `vision` capability required). An `image_url` part sent to a capability that is not `vision` is `outside_grant`, with `oml.capability` naming the capability. |
 | `stream`, `stream_options.include_usage` | Supported. |
 | `max_completion_tokens` (and the older `max_tokens`) | Supported. |
 | `temperature`, `top_p`, `stop`, `seed`, `presence_penalty`, `frequency_penalty` | Supported; a host MAY answer `unsupported_parameter` for `presence_penalty` and `frequency_penalty` if its runtime lacks them. |
@@ -173,7 +173,7 @@ Errors use the OpenAI error shape, with OML details in `oml`:
 | `capability_missing` | 404 | No approved model can serve this capability. | `capability`; `host_link` where the host has one |
 | `model_unavailable` | 503 | Bound models exist but can't run now (memory, host paused). | `reason`; `retry_after_ms` where known |
 | `rate_limited` | 429 | A per-app limit was reached, or too many pairing attempts. | `limit`; `retry_after_ms` where known |
-| `queue_busy` | 503 | The estimated wait is longer than the app's `OML-Max-Wait`. | `position`, `estimated_wait_ms` |
+| `queue_busy` | 503 | The request sent `OML-Max-Wait`, and the estimated wait is longer, or the work would not start at once and the host has no estimate ([05-jobs-and-queue.md §5.1](05-jobs-and-queue.md#51-every-request-is-queued)). | `position`, `estimated_wait_ms` |
 | `queue_full` | 503 | The host is not accepting more work from this app now. | `retry_after_ms` where known |
 | `payload_too_large` | 413 | The request is over the host's size limit. | `max_bytes` |
 | `job_not_found` | 404 | No such job for this grant, or no result for that segment. | |

@@ -78,6 +78,8 @@ One host serves many apps. One app may pair with several hosts; each pairing is 
 
 The key words MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, RECOMMENDED, NOT RECOMMENDED, MAY and OPTIONAL in this specification are to be interpreted as described in BCP 14 ([RFC 2119](https://www.rfc-editor.org/rfc/rfc2119), [RFC 8174](https://www.rfc-editor.org/rfc/rfc8174)) when, and only when, they appear in all capitals.
 
+**At once.** Where this specification says a host acts "at once", it acts without waiting for queued or running work, or for anything the person on the host does. The protocol sets no number of seconds. [07-conformance.md §7.3](07-conformance.md#73-test-suite) gives the bounds a conformance run uses.
+
 ## 0.7 Related work
 
 - **OpenAI-compatible HTTP APIs**, offered by many local runtimes, are the model for the chat subset in [04-api.md](04-api.md). OML adds pairing, per-app grants, discovery with a model's fit, jobs, and capabilities beyond chat.

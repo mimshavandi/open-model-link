@@ -9,7 +9,7 @@ A host has limited memory and compute, and serves its own user and several apps.
 - **Order is not first-come, first-served.** A host MAY run its own user's work first, MAY group requests that use the same model, and MAY run long jobs only when the computer is idle. Apps MUST NOT assume a fixed order.
 - **Fair turns.** Among apps whose work the host treats alike, a host SHOULD give each app a fair share of turns, so one busy app can't starve another.
 - **Urgency hint.** An app MAY send `OML-Priority: interactive` when a person is waiting for the answer, or `OML-Priority: background` when no one is. The host MAY use it; it is a hint, not a right. A host SHOULD watch for an app that marks everything `interactive` and MAY stop honouring its hints.
-- **Maximum wait.** An app MAY send `OML-Max-Wait: <milliseconds>`. If the host estimates a longer wait before work would start, it MUST answer `queue_busy` at once, with the position and estimate, instead of holding the request.
+- **Maximum wait.** An app MAY send `OML-Max-Wait: <milliseconds>`. If the host estimates a longer wait before work would start, it MUST answer `queue_busy` at once ([00-overview.md §0.6](00-overview.md#06-requirement-words)), with the position and estimate, instead of holding the request. If the work would not start at once and the host has no estimate, it MUST answer `queue_busy` with `estimated_wait_ms` `null`. A host that would start the work at once runs it, estimate or not.
 
 ## 5.2 Jobs
 
@@ -122,7 +122,7 @@ The user sets limits per app at pairing and can change them later. A host MUST e
 | `long_jobs_window` | When long jobs may run: `any_time`, `idle_only`, a daily time window in the host's local time, a list of `idle_only` and time windows (any of them), or `ask`. |
 | `run_on_battery` | Whether this app's long jobs run on battery power (default `false`). |
 
-**Asking for each job.** With `long_jobs_window` `ask`, the host accepts a job (`202`, after the checks in §5.2.1) and then asks the person on the host when it may run: now, in a window, or when the computer is idle. Until they answer, the job is `paused` with `paused_reason` `awaiting_approval`; once they choose a later time it is `scheduled`. If they refuse, the job ends `cancelled`, with `cancelled_by` `user`. An app SHOULD tell its user that the job is waiting for approval on the host, not that it is paused. How long a host lets a job wait for an answer is up to the host; it MAY cancel it in the same way.
+**Asking for each job.** With `long_jobs_window` `ask`, the host accepts a job (`202`, after the checks in §5.2.1) and then asks the person on the host when it may run: now, in a window, or when the computer is idle. Until they answer, the job is `paused` with `paused_reason` `awaiting_approval`; once they choose a later time it is `scheduled`. If they refuse, the job ends `cancelled`, with `cancelled_by` `user`. An app SHOULD tell its user that the job is waiting for approval on the host, not that it is paused. How long a host lets a job wait for an answer is up to the host; it MAY cancel it in the same way. The app learns the answer from the job's state, in the `state` event (§5.2.3) and from `GET /oml/v0/jobs/{id}`: the new `paused_reason`, and, once a later time is chosen, `estimate.start_ms`.
 
 The grant (`GET /oml/v0/grant`) shows the current values. Exceeding a limit gives:
 

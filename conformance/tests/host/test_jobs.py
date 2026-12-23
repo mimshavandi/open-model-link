@@ -455,13 +455,16 @@ def test_ask_now_runs_the_job(ask, ask_grant, job_approval, ask_made):
 
 
 def test_ask_later_is_scheduled(ask, ask_grant, job_approval, ask_made):
-    """19: when the person picks a later time, the job is scheduled. Whether
-    estimate.start_ms must show that time is open-model-link#41, so it isn't checked."""
+    """19: when the person picks a later time, the job is scheduled, and
+    estimate.start_ms shows that time (§5.4). A host MAY round estimates
+    (§5.3), so only that it is a positive number is checked."""
     job = create(ask, job_body(_ask_cap(ask_grant), 1), ask_made)
     _awaiting(ask, job["id"])
     job_approval.approve_job(job["id"], "later", start_in_ms=3_600_000)
     job = get_job(ask, job["id"])
     assert (job["state"], job.get("paused_reason")) == ("paused", "scheduled"), job
+    start = job["estimate"]["start_ms"]
+    assert isinstance(start, int) and start > 0, f"§5.4: estimate.start_ms shows the chosen time, got {start!r}"
 
 
 def test_ask_refused_is_cancelled_by_the_user(ask, ask_grant, job_approval, ask_made):

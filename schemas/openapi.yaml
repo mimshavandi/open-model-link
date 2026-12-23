@@ -561,7 +561,7 @@ components:
       name: OML-Max-Wait
       in: header
       required: false
-      description: Milliseconds. If the estimated wait is longer, the host answers queue_busy at once.
+      description: Milliseconds. If the estimated wait is longer, the host answers queue_busy at once; if the work would not start at once and the host has no estimate, it answers queue_busy with estimated_wait_ms null (spec/05-jobs-and-queue.md §5.1).
       schema: { type: integer, minimum: 0 }
     QueueEvents:
       name: OML-Queue-Events
