@@ -113,12 +113,14 @@ The app reads its grant with `GET /oml/v0/grant`. The schema is in [schemas/open
 
 - **The user can revoke a grant at any time** on the host. The host MUST then, at once:
   - refuse every new request from that app with `grant_revoked`;
+  - answer each of the app's requests that is waiting in the queue, or running without having sent its response headers, with `grant_revoked`; a response already being streamed ends when the host closes its stream;
   - close the app's open connections;
   - cancel the app's queued and running work;
   - delete the app's job results, cloned voices, pending consent requests, and anything else it holds for the grant, including per-grant caches.
 - **The app can end its own grant** with `DELETE /oml/v0/grant`, with the same effect.
 - A grant with an `expires_at` ends at that time, with the same effect.
-- So that an app can learn why it was refused, the host MAY keep the ended grant's `app_id` and end time (nothing else) for up to 30 days, and answer that app's requests with `grant_revoked` before closing the connection ([02-transport.md §2.6](02-transport.md#26-requests-on-the-connection)).
+- **How long `grant_revoked` is answered.** So that an app can learn why it was refused, the host MUST keep the ended grant's `app_id` and end time (nothing else) for at least 24 hours after the grant ends, and answer that app's requests with `grant_revoked` before closing the connection ([02-transport.md §2.6](02-transport.md#26-requests-on-the-connection)). It MAY keep them for up to 30 days, and MUST NOT keep them longer.
+- After the host forgets the `app_id`, the app is an unknown endpoint: its connections are closed without an answer (02 §2.6). An app whose connections close at once, without an answer, SHOULD tell its user that it may no longer be paired, rather than retry without end.
 - An app whose grant has ended can only pair again with a fresh offer.
 
 ## 1.7 Pairing an app on the same computer
