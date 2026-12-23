@@ -115,11 +115,15 @@ def fixture_problems(data: Any) -> list[str]:
     for role in ("revoke-self", "revoke-user"):
         if not fx[role].bound("chat"):
             problems.append(f"{role}: needs a chat capability with at least one bound model")
-    if "jobs" in fx.grants:
-        jobs = fx["jobs"]
+    for role in ("jobs", "jobs-ask"):
+        if role not in fx.grants:
+            continue
+        jobs = fx[role]
         renders = [c for c in jobs.manifest["capabilities"] if c["type"] == "long-render" and c["id"] in jobs.capabilities]
         if not any(set(c["constraints"]["for"]) & set(jobs.bound("chat")) for c in renders):
-            problems.append("jobs: needs an approved long-render whose `for` names a chat capability with a bound model")
+            problems.append(f"{role}: needs an approved long-render whose `for` names a chat capability with a bound model")
+    if "jobs-ask" in fx.grants and fx["jobs-ask"].limits["long_jobs_window"] != "ask":
+        problems.append("jobs-ask: long_jobs_window must be `ask`")
     return problems
 
 

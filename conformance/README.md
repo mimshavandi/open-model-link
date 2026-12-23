@@ -128,6 +128,7 @@ The grants have fixed roles; the first four are required:
 | `revoke-self` | A chat capability with a bound model. | The app ends its own grant (`DELETE /oml/v0/grant`). |
 | `revoke-user` | A chat capability with a bound model. | The user revokes the grant (the `revoke` control). |
 | `jobs` (optional) | A chat capability with a bound model, and a `long-render` whose `for` names it. Limits: small `max_queued_jobs` and `max_job_segments`, `long_jobs_window` `any_time`, `run_on_battery` `true`. | The Jobs checks ([plans/jobs.md](plans/jobs.md)). Without it they are skipped. |
+| `jobs-ask` (optional) | The same as `jobs`, with `long_jobs_window` `ask`. | Asking for each job (05 §5.4). Without it those checks are skipped. |
 
 To test another host, copy `fixtures/grants.json`, replace the model ids (`echo-1`, `echo-2`, `echo-embed-1`) with models your host has, and drop the `embed` capability if it has no embeddings model. The app ids are made up; they are not real keys. The suite refuses a fixture that breaks these rules, and says why.
 
@@ -144,6 +145,8 @@ Two states can't be reached through the protocol: a busy queue, and the user rev
 | `POST /oml-test/v0/job-hold` | `204`. From now on, no segment of any app's job starts until stepped or released. Listed as `job-hold`. |
 | `POST /oml-test/v0/job-step` with `{"job_id": "…", "segments": 1}` | While held, run that many of the job's segments to `done`. `204` once they are, `404` for no such job. |
 | `DELETE /oml-test/v0/job-hold` | `204`. Release: segments run as usual. |
+| `POST /oml-test/v0/job-user` with `{"job_id": "…", "action": "pause"}` (`resume`, `cancel`) | `204`. Act as the user pausing, resuming or cancelling the job on the host (05 §5.2.3). `404` if the job can't take that action. Listed as `job-user`. |
+| `POST /oml-test/v0/job-approval` with `{"job_id": "…", "choice": "now"}` (`later`, with `start_in_ms`; `refuse`) | `204`. Act as the person on the host answering an `ask` (05 §5.4). `404` if the job isn't waiting for approval. Listed as `job-approval`. |
 
 Revocation is tested in two ways: `revoke-self` ends its own grant with `DELETE /oml/v0/grant`, which is part of the protocol and needs no control; `revoke-user` is revoked through the `revoke` control.
 
@@ -221,8 +224,10 @@ Profiles and requirements from [spec/07-conformance.md](../spec/07-conformance.m
 | States and progress; jobs per grant | Jobs | 05 §5.2.2 | Covered with `job-hold` |
 | Events: names, a segment event per finished segment, a last `state` event; closing the stream doesn't cancel | Jobs | 05 §5.2.3 | Covered with `job-hold`; the data isn't checked (open-model-link#43) |
 | Cancel by the app: done segments keep results, queued ones are skipped | Jobs | 05 §5.2.3 | Covered with `job-hold` |
+| The user's pause, resume and cancel on the host | Jobs | 05 §5.2.3 | Covered with `job-hold` and `job-user` |
+| Asking for each job: `awaiting_approval` until answered, even in the background; now runs it, later makes it `scheduled`, refuse cancels it by the user; the answer shows as a `state` event; never `awaiting_approval` without `ask` | Jobs | 05 §5.4 | Covered with the `jobs-ask` role; the answers need `job-approval`. Whether `estimate.start_ms` shows the chosen time is open (open-model-link#41) |
 | Results are chat completions; none before `done` (error open, open-model-link#45); retention of at least 24 hours stated; delete | Jobs | 05 §5.2.4 | Covered with the `jobs` role |
-| The rest of Jobs (user actions, `ask`, restart, `max_job_hours`), Audio and Media | Jobs, Audio, Media | 04 §4.7–4.8, 05 | Skeletons, skipped: not yet covered |
+| The rest of Jobs (restart, `max_job_hours`), Audio and Media | Jobs, Audio, Media | 04 §4.7–4.8, 05 | Skeletons, skipped: not yet covered |
 
 ### Not covered (self-declared)
 

@@ -1,6 +1,6 @@
 # Test plan: the Jobs profile
 
-**Status: step 1 has landed** (`tests/host/test_jobs.py`). Steps 2 and 3 are still skeletons in `tests/host/test_profiles_not_yet_covered.py`. Spec questions J1 to J4 are open as open-model-link#43 to #46. This plan says what the suite will check, what it needs from a host to do so, and in which steps the work lands.
+**Status: steps 1 and 2 have landed** (`tests/host/test_jobs.py`). Step 3 is still a skeleton in `tests/host/test_profiles_not_yet_covered.py`. Spec questions J1 to J4 are open as open-model-link#43 to #46. This plan says what the suite will check, what it needs from a host to do so, and in which steps the work lands.
 
 Spec: [05-jobs-and-queue.md](../../spec/05-jobs-and-queue.md) §5.2 and §5.4, the Jobs row of [07-conformance.md §7.1](../../spec/07-conformance.md), and `schemas/openapi.yaml` (`JobRequest`, `Job`, `Estimate`, `Limits`).
 

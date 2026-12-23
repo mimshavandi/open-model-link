@@ -19,6 +19,8 @@ PREFIX = "/oml-test/v0"
 QUEUE_HOLD = "queue-hold"
 REVOKE = "revoke"
 JOB_HOLD = "job-hold"
+JOB_USER = "job-user"
+JOB_APPROVAL = "job-approval"
 
 
 class TestControls:
@@ -89,3 +91,16 @@ class TestControls:
     def release_jobs(self) -> None:
         status, body = self._call("DELETE", "/job-hold")
         assert status == 204, f"job-hold release failed: HTTP {status} {body[:200]!r}"
+
+    def user_job(self, job_id: str, action: str) -> None:
+        """Act as the user pausing, resuming or cancelling a job on the host."""
+        status, body = self._call("POST", "/job-user", {"job_id": job_id, "action": action})
+        assert status == 204, f"job-user control ({action}) failed: HTTP {status} {body[:200]!r}"
+
+    def approve_job(self, job_id: str, choice: str, start_in_ms: int | None = None) -> None:
+        """Act as the person answering an `ask`: now, later or refuse (05 §5.4)."""
+        req: dict = {"job_id": job_id, "choice": choice}
+        if start_in_ms is not None:
+            req["start_in_ms"] = start_in_ms
+        status, body = self._call("POST", "/job-approval", req)
+        assert status == 204, f"job-approval control ({choice}) failed: HTTP {status} {body[:200]!r}"

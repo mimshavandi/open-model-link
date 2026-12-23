@@ -318,7 +318,7 @@ class Handler(BaseHTTPRequestHandler):
     def _admin(self, method: str, path: str) -> None:
         st = self.state
         if method == "GET" and path == "/oml-test/v0/controls":
-            self._send_json(200, {"controls": ["queue-hold", "revoke", "job-hold"]})
+            self._send_json(200, {"controls": ["queue-hold", "revoke", "job-hold", "job-user", "job-approval"]})
         elif method == "POST" and path == "/oml-test/v0/queue-hold":
             body = self._json_body()
             with st.cond:
@@ -355,6 +355,19 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(404, {"error": "no such job"})
             else:
                 self._send_empty(204)
+        elif method == "POST" and path in ("/oml-test/v0/job-user", "/oml-test/v0/job-approval"):
+            body = self._json_body()
+            with st.cond:
+                job = st.jobs.get(str(body.get("job_id")))
+                done = job is not None and (
+                    self._user_action(job, body.get("action"))
+                    if path.endswith("job-user")
+                    else self._approval(job, body.get("choice"))
+                )
+            if done:
+                self._send_empty(204)
+            else:
+                self._send_json(404, {"error": "no such job in a state that allows this"})
         elif method == "POST" and path == "/oml-test/v0/revoke":
             body = self._json_body()
             if st.end_grant(str(body.get("app_id"))):
@@ -867,6 +880,8 @@ class Handler(BaseHTTPRequestHandler):
         )
         if render is None:
             raise ApiError("outside_grant", "No long-render in this grant covers that capability.", "capability")
+        # Provisional until open-model-link#46 is decided: the spec doesn't say
+        # which error answers this. No test checks it.
         if options.get("background") and not render["constraints"].get("background"):
             raise ApiError("outside_grant", "This grant doesn't allow background jobs.", "options.background")
         found, model = self._resolve(grant, body.get("model", cap_id), {"chat", "vision"})
@@ -905,6 +920,7 @@ class Handler(BaseHTTPRequestHandler):
                 "model": model,
                 "title": body.get("title"),
                 "state": "queued",
+                "paused_reason": None,
                 "cancelled_by": None,
                 "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 "ended_at": None,
@@ -915,6 +931,9 @@ class Handler(BaseHTTPRequestHandler):
                 "events": [],
             }
             st.jobs[job_id] = job
+            if grant.limits["long_jobs_window"] == "ask":
+                # 05 §5.4: accepted, then waiting for the person on the host.
+                job["state"], job["paused_reason"] = "paused", "awaiting_approval"
             accepted = self._job_json(job)
             if not st.job_hold:
                 self._render(job, len(job["segments"]))
@@ -931,7 +950,7 @@ class Handler(BaseHTTPRequestHandler):
             "ended_at": job["ended_at"],
             "progress": {"segments_total": total, "segments_done": done, "fraction": done / total},
             "estimate": {"start_ms": None, "finish_ms": None, "basis": None},
-            "paused_reason": None,
+            "paused_reason": job["paused_reason"],
             "cancelled_by": job["cancelled_by"],
             "segments": [Handler._segment_json(job, s) for s in job["segments"]],
         }
@@ -968,8 +987,51 @@ class Handler(BaseHTTPRequestHandler):
             self._end_job(job, "completed", None)
         self.state.cond.notify_all()
 
+    def _set_state(self, job: dict[str, Any], state: str, paused_reason: str | None) -> None:
+        """Change a job's state and send a state event. Call with state.cond held."""
+        job["state"], job["paused_reason"] = state, paused_reason
+        job["events"].append(("state", self._job_json(job)))
+        if state == "queued" and not self.state.job_hold:
+            self._render(job, len(job["segments"]))
+        self.state.cond.notify_all()
+
+    def _cancel_by(self, job: dict[str, Any], who: str) -> None:
+        for seg in job["segments"]:
+            if seg["state"] == "queued":
+                seg["state"] = "skipped"
+        self._end_job(job, "cancelled", who)
+        self.state.cond.notify_all()
+
+    def _user_action(self, job: dict[str, Any], action: Any) -> bool:
+        """The job-user control: the user pauses, resumes or cancels on the host (§5.2.3)."""
+        if action == "pause" and job["state"] in ("queued", "running"):
+            self._set_state(job, "paused", "user")
+        elif action == "resume" and job["state"] == "paused" and job["paused_reason"] == "user":
+            self._set_state(job, "queued", None)
+        elif action == "cancel" and job["state"] not in ("completed", "failed", "cancelled"):
+            self._cancel_by(job, "user")
+        else:
+            return False
+        return True
+
+    def _approval(self, job: dict[str, Any], choice: Any) -> bool:
+        """The job-approval control: the person answers an `ask` (05 §5.4)."""
+        if job["state"] != "paused" or job["paused_reason"] != "awaiting_approval":
+            return False
+        if choice == "now":
+            self._set_state(job, "queued", None)
+        elif choice == "later":
+            # Whether estimate.start_ms should show the chosen time is
+            # open-model-link#41; the stub leaves its estimate null.
+            self._set_state(job, "paused", "scheduled")
+        elif choice == "refuse":
+            self._cancel_by(job, "user")
+        else:
+            return False
+        return True
+
     def _end_job(self, job: dict[str, Any], state: str, cancelled_by: str | None) -> None:
-        job["state"], job["cancelled_by"] = state, cancelled_by
+        job["state"], job["paused_reason"], job["cancelled_by"] = state, None, cancelled_by
         job["ended_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         job["events"].append(("state", self._job_json(job)))
 
@@ -1000,12 +1062,8 @@ class Handler(BaseHTTPRequestHandler):
         self._read_body()
         with self.state.cond:
             job = self._job(grant, job_id)
-            if job["state"] in ("queued", "running"):
-                for seg in job["segments"]:
-                    if seg["state"] == "queued":
-                        seg["state"] = "skipped"
-                self._end_job(job, "cancelled", "app")
-                self.state.cond.notify_all()
+            if job["state"] not in ("completed", "failed", "cancelled"):
+                self._cancel_by(job, "app")
             out = self._job_json(job)
         self._send_json(200, out)
 
@@ -1014,8 +1072,9 @@ class Handler(BaseHTTPRequestHandler):
             job = self._job(grant, job_id)
             seg = next((s for s in job["segments"] if s["key"] == key), None)
             if seg is None or seg["state"] != "done":
-                # The spec has no error for this yet (open-model-link#45). job_not_found is
-                # the table's type for a job resource that isn't there.
+                # Provisional until open-model-link#45 is decided: the spec has no error
+                # for this. job_not_found is the table's type for a missing job
+                # resource. Tests check only that the request is refused.
                 raise ApiError("job_not_found", "No result for that segment.")
             result = seg["result"]
         self._send_json(200, result)

@@ -1,6 +1,6 @@
 """Audio, Jobs and Media profiles (spec/07-conformance.md §7.1).
 
-Jobs checks are in test_jobs.py (step 1 of conformance/plans/jobs.md). What
+Jobs checks are in test_jobs.py (steps 1 and 2 of conformance/plans/jobs.md). What
 the later steps add, and the Audio and Media profiles, are skeletons here,
 skipped with "not yet covered", so that the gaps show in every run.
 """
@@ -32,8 +32,6 @@ def test_unknown_job_is_job_not_found(primary):
 @pytest.mark.parametrize(
     "what",
     [
-        "user pause, resume and cancel on the host (§5.2.3); plan step 2",
-        "asking for each job: awaiting_approval, now, later, refuse (§5.4); plan step 2",
         "segments saved before done; no re-render after restart (§5.2.2); plan step 3",
         "per-app limit max_job_hours (§5.4)",
     ],
