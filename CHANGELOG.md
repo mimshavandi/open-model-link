@@ -15,4 +15,8 @@ First public draft:
 - JSON Schema for the manifest and an OpenAPI 3.1 description of the API.
 - a first conformance test suite (`conformance/`): static manifest and schema checks, and part of the Core and Chat profiles against a host in test mode, over a loopback test binding that is not part of the protocol.
 
+Proposed clarifications before release:
+
+- what a host reports: `basis` is `null` exactly when the estimate is (05 §5.2.2); `busy` for a host without an estimate, `host_link` left out when the host has none, and what each `fit.rating` means, including `unknown` (04 §4.2).
+
 Editorial changes before release: the README and overview define OML as a protocol that connects phones and other devices to inference engines over Wi-Fi or the internet; examples use chat and embeddings; open question Q3 is grouped as capability-specific (audio profile), keeping its number.

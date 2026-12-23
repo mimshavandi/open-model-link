@@ -860,6 +860,10 @@ components:
         start_ms: { type: [integer, 'null'] }
         finish_ms: { type: [integer, 'null'] }
         basis: { enum: [measured, rough, null] }
+      description: basis is null exactly when start_ms and finish_ms are both null (spec/05-jobs-and-queue.md §5.2.2).
+      if: { required: [start_ms, finish_ms], properties: { start_ms: { type: 'null' }, finish_ms: { type: 'null' } } }
+      then: { properties: { basis: { type: 'null' } } }
+      else: { required: [basis], properties: { basis: { enum: [measured, rough] } } }
     Job:
       type: object
       required: [id, state, created_at, progress]
@@ -907,6 +911,9 @@ components:
               estimated_wait_ms: { type: [integer, 'null'] }
               basis: { enum: [measured, rough, null] }
               paused_reason: { $ref: '#/components/schemas/PausedReason' }
+            if: { properties: { estimated_wait_ms: { type: 'null' } } }
+            then: { properties: { basis: { type: 'null' } } }
+            else: { required: [basis], properties: { basis: { enum: [measured, rough] } } }
     PausedReason:
       enum: [on_battery, user, scheduled, host_busy, host_offline_resumed, null]
     ErrorBody:
