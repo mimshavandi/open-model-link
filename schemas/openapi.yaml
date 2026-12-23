@@ -912,6 +912,22 @@ components:
     ErrorBody:
       type: object
       required: [type, message]
+      description: The details each type requires (spec/04-api.md §4.9, "Required details").
+      allOf:
+        - if: { properties: { type: { enum: [manifest_invalid, unsupported_parameter] } } }
+          then: { required: [param], properties: { param: { type: string } } }
+        - if: { properties: { type: { const: capability_missing } } }
+          then: { required: [oml], properties: { oml: { required: [capability] } } }
+        - if: { properties: { type: { const: model_unavailable } } }
+          then: { required: [oml], properties: { oml: { required: [reason] } } }
+        - if: { properties: { type: { const: rate_limited } } }
+          then: { required: [oml], properties: { oml: { required: [limit] } } }
+        - if: { properties: { type: { const: queue_busy } } }
+          then: { required: [oml], properties: { oml: { required: [position, estimated_wait_ms] } } }
+        - if: { properties: { type: { const: payload_too_large } } }
+          then: { required: [oml], properties: { oml: { required: [max_bytes] } } }
+        - if: { properties: { type: { const: cancelled } } }
+          then: { required: [oml], properties: { oml: { required: [cancelled_by] } } }
       properties:
         type:
           enum:
