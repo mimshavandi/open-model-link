@@ -15,4 +15,8 @@ First public draft:
 - JSON Schema for the manifest and an OpenAPI 3.1 description of the API.
 - a first conformance test suite (`conformance/`): static manifest and schema checks, and part of the Core and Chat profiles against a host in test mode, over a loopback test binding that is not part of the protocol.
 
+Proposed clarifications before release:
+
+- which error answers which refusal: an unknown `model` is `outside_grant` (03 §3.4); JSON formats or tools without the grant's constraint are `outside_grant`, and `n` other than 1 is `unsupported_parameter` (04 §4.5); new types `unknown_endpoint` (404) and `method_not_allowed` (405) for paths and methods a host doesn't serve (04 §4.9).
+
 Editorial changes before release: the README and overview define OML as a protocol that connects phones and other devices to inference engines over Wi-Fi or the internet; examples use chat and embeddings; open question Q3 is grouped as capability-specific (audio profile), keeping its number.
