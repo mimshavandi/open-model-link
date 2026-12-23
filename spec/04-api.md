@@ -168,7 +168,7 @@ Errors use the OpenAI error shape, with OML details in `oml`:
 | `pairing_failed` | 401 | Wrong proof, or an expired or cancelled offer. (A refusal or timeout after the proof is accepted is a pairing state, not an error: [01-pairing.md §1.3](01-pairing.md#13-the-pairing-exchange), step 7.) | |
 | `offer_used` | 409 | Another device already used this offer. | |
 | `grant_revoked` | 401 | The grant has ended. Pair again with a fresh offer. | |
-| `outside_grant` | 403 | The request is outside the approved manifest or bound models. | `capability` where the refusal concerns one capability; `param` names the field where it concerns a field |
+| `outside_grant` | 403 | The request is outside the approved manifest or bound models, or over a job size limit. | `capability` where the refusal concerns one capability; `param` names the field where it concerns a field; `limit` where it concerns a limit ([05-jobs-and-queue.md §5.4](05-jobs-and-queue.md#54-per-app-limits)) |
 | `consent_required` | 403 | The host needs consent it doesn't have: consent evidence for a voice, or a widening asked again within 24 hours of a refusal. | `retry_after_ms` where it applies |
 | `capability_missing` | 404 | No approved model can serve this capability. | `capability`; `host_link` where the host has one |
 | `model_unavailable` | 503 | Bound models exist but can't run now (memory, host paused). | `reason`; `retry_after_ms` where known |
@@ -176,7 +176,7 @@ Errors use the OpenAI error shape, with OML details in `oml`:
 | `queue_busy` | 503 | The estimated wait is longer than the app's `OML-Max-Wait`. | `position`, `estimated_wait_ms` |
 | `queue_full` | 503 | The host is not accepting more work from this app now. | `retry_after_ms` where known |
 | `payload_too_large` | 413 | The request is over the host's size limit. | `max_bytes` |
-| `job_not_found` | 404 | No such job for this grant. | |
+| `job_not_found` | 404 | No such job for this grant, or no result for that segment. | |
 | `cancelled` | 499 | The work was cancelled, by the app or by the user on the host. 499 is not a registered HTTP status; it is used here only for this case. | `cancelled_by` (`app` or `user`) |
 | `internal` | 500 | The host failed. | |
 
@@ -189,10 +189,10 @@ A path the host serves for a capability the grant doesn't include (for example `
 1. `unknown_endpoint`, then `method_not_allowed`: the path and the method;
 2. `payload_too_large`: the request is over the host's size limit;
 3. `invalid_request`: the request can't be read (not JSON, a wrong type, a missing required field);
-4. `outside_grant`: the capability, the model or a grant constraint (03 §3.4, §4.5);
+4. `outside_grant`: the capability, the model, a grant constraint, or a job size limit (03 §3.4, §4.5, [05-jobs-and-queue.md §5.4](05-jobs-and-queue.md#54-per-app-limits));
 5. `capability_missing`: the capability is granted but no bound model can serve it (03 §3.6);
 6. `unsupported_parameter`: a field the host doesn't support (§4.1);
-7. `rate_limited`: a per-app limit ([05-jobs-and-queue.md §5.4](05-jobs-and-queue.md#54-per-app-limits));
+7. `rate_limited`: a per-app request limit ([05-jobs-and-queue.md §5.4](05-jobs-and-queue.md#54-per-app-limits));
 8. `model_unavailable`, then `queue_full`, then `queue_busy`: whether the work can be queued now ([05-jobs-and-queue.md §5.1](05-jobs-and-queue.md#51-every-request-is-queued)).
 
 `grant_revoked` comes before all of these: it depends only on the connection ([02-transport.md §2.6](02-transport.md#26-requests-on-the-connection)).

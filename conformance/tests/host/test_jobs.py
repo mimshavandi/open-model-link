@@ -11,6 +11,7 @@ skip without them. Numbers in the docstrings are the plan's test numbers.
 
 from __future__ import annotations
 
+import json
 import time
 
 import pytest
@@ -141,13 +142,6 @@ def job_ids(client) -> set[str]:
     return {j["id"] for j in data["jobs"]}
 
 
-def assert_refused(r) -> None:
-    """An error whose type the spec leaves open: any valid error response."""
-    assert r.status >= 400, f"expected an error, got {r.describe()}"
-    assert_json_content_type(r)
-    assert_valid_component("ErrorResponse", r.json())
-
-
 # --- creating a job (§5.2.1) --------------------------------------------------
 
 
@@ -210,23 +204,47 @@ def test_whole_job_checks(jobs, job_cap, name, change, error, param):
     assert job_ids(jobs) == before, f"{name}: a refused job must not be created"
 
 
-def test_too_many_segments_is_refused(jobs, jobs_grant, job_cap):
-    """3: over max_job_segments. 05 §5.4 allows rate_limited or queue_full
-    (open-model-link#44 asks whether that should change)."""
+def test_too_many_segments_is_outside_grant(jobs, jobs_grant, job_cap):
+    """3: over max_job_segments, the job can never run as it is: outside_grant,
+    with oml.limit and param segments (05 §5.4)."""
     before = job_ids(jobs)
     r = jobs.post(JOBS, job_body(job_cap, jobs_grant.limits["max_job_segments"] + 1))
-    assert_refused(r)
-    assert r.json()["error"]["type"] in ("rate_limited", "queue_full"), r.describe()
+    err = assert_error(r, "outside_grant", param="segments")
+    assert (err.get("oml") or {}).get("limit") == "max_job_segments", f"§5.4: oml.limit names the limit, got {err!r}"
     assert job_ids(jobs) == before, "a refused job must not be created"
 
 
-def test_too_many_jobs_is_refused(jobs, jobs_grant, job_cap, held_jobs, made):
-    """3: over max_queued_jobs. 05 §5.4 allows rate_limited or queue_full."""
+def test_too_many_jobs_is_queue_full(jobs, jobs_grant, job_cap, held_jobs, made):
+    """3: over max_queued_jobs: queue_full (05 §5.4)."""
     for _ in range(jobs_grant.limits["max_queued_jobs"]):
         create(jobs, job_body(job_cap, 1), made)
-    r = jobs.post(JOBS, job_body(job_cap, 1))
-    assert_refused(r)
-    assert r.json()["error"]["type"] in ("rate_limited", "queue_full"), r.describe()
+    assert_error(jobs.post(JOBS, job_body(job_cap, 1)), "queue_full")
+
+
+def test_background_without_the_grant_is_outside_grant(jobs, jobs_grant):
+    """3: options.background where the grant's long-render doesn't allow it is
+    outside_grant, with param options.background (05 §5.2.1)."""
+    cap = next(
+        (
+            for_cap
+            for c in jobs_grant.manifest["capabilities"]
+            if c["type"] == "long-render" and c["id"] in jobs_grant.capabilities and not c["constraints"].get("background")
+            for for_cap in c["constraints"]["for"]
+            if for_cap in jobs_grant.bound("chat")
+        ),
+        None,
+    )
+    if cap is None:
+        pytest.skip("the `jobs` role has no long-render without `background` for a bound chat capability")
+    before = job_ids(jobs)
+    r = jobs.post(JOBS, job_body(cap, 1, options={"background": True}))
+    assert_error(r, "outside_grant", param="options.background")
+    assert job_ids(jobs) == before, "a refused job must not be created"
+
+
+def _too_many_segments(body: dict) -> None:
+    """More segments than the fixture's max_job_segments (4), each with its own key."""
+    body["segments"] = [{"key": f"k{i}", "input": dict(body["segments"][0]["input"])} for i in range(10)]
 
 
 @pytest.mark.parametrize(
@@ -238,6 +256,7 @@ def test_too_many_jobs_is_refused(jobs, jobs_grant, job_cap, held_jobs, made):
             "outside_grant",
             lambda b: (b.update(capability="oml-conformance-no-such-capability"), _set_input(0, UNKNOWN, 1)(b)),
         ),
+        ("outside_grant", lambda b: (_too_many_segments(b), _set_input(0, UNKNOWN, 1)(b))),
     ],
 )
 def test_order_of_checks(jobs, job_cap, first, change):
@@ -275,22 +294,32 @@ def test_jobs_are_per_grant(jobs, other, job_cap, made):
 # --- events (§5.2.3) ----------------------------------------------------------
 
 
+EVENT_DATA = {"state": "Job", "segment": "JobSegment", "progress": "JobProgressEvent"}
+
+
 def _event_names(resp) -> list[str]:
-    """The names of the events, until the host ends the stream. What their data
-    holds is open (open-model-link#43), so the data isn't read."""
+    """The names of the events, until the host ends the stream. Each event's
+    data is checked against its schema (§5.2.3)."""
     names = []
     for item in sse.parse(resp.iter_lines()):
         if item.comment is not None:
             continue
-        assert item.event.event != "__unterminated__", "the event stream ended in the middle of an event"
-        names.append(item.event.event)
+        name = item.event.event
+        assert name != "__unterminated__", "the event stream ended in the middle of an event"
+        names.append(name)
+        if name in EVENT_DATA:
+            try:
+                data = json.loads(item.event.data)
+            except ValueError:
+                raise AssertionError(f"§5.2.3: a {name} event's data is JSON, got {item.event.data[:200]!r}") from None
+            assert_valid_component(EVENT_DATA[name], data)
     return names
 
 
 def test_events_follow_the_job(jobs, job_cap, held_jobs, made):
     """8: §5.2.3 names the events, and sends a segment event when a segment
-    changes state, so each finished segment gives at least one. Their order and
-    data aren't set (open-model-link#43), so neither is checked."""
+    changes state, so each finished segment gives at least one. Each event's
+    data must match its schema; their order isn't set, so it isn't checked."""
     job = create(jobs, job_body(job_cap, 2), made)
     resp = jobs.open("GET", f"{JOBS}/{job['id']}/events", timeout=30)
     try:
@@ -346,11 +375,11 @@ def test_result_is_a_chat_completion(jobs, job_cap, made):
 
 
 def test_no_result_before_done(jobs, job_cap, held_jobs, made):
-    """13: no result for a segment that isn't done, or a key the job lacks.
-    Which error is open-model-link#45."""
+    """13: only a done segment has a result: job_not_found for one that isn't
+    done, and for a key the job lacks (05 §5.2.4)."""
     job = create(jobs, job_body(job_cap, 1), made)
-    assert_refused(jobs.get(f"{JOBS}/{job['id']}/segments/part-0"))
-    assert_refused(jobs.get(f"{JOBS}/{job['id']}/segments/oml-conformance-no-such-key"))
+    assert_error(jobs.get(f"{JOBS}/{job['id']}/segments/part-0"), "job_not_found")
+    assert_error(jobs.get(f"{JOBS}/{job['id']}/segments/oml-conformance-no-such-key"), "job_not_found")
 
 
 def test_stated_retention(host_info):
@@ -448,8 +477,8 @@ def test_ask_refused_is_cancelled_by_the_user(ask, ask_grant, job_approval, ask_
 def test_ask_answer_shows_in_events(ask, ask_grant, job_approval, ask_made):
     """21: after the person answers, a state event arrives (§5.2.3). A host may
     or may not send a snapshot when the stream opens, so only events read from
-    the answer on count. What the event holds is open-model-link#43 and #41, so
-    only that one comes is checked."""
+    the answer on count. Only that one comes is checked here; event data is
+    checked in test 8."""
     job = create(ask, job_body(_ask_cap(ask_grant), 1), ask_made)
     _awaiting(ask, job["id"])
     resp = ask.open("GET", f"{JOBS}/{job['id']}/events", timeout=30)

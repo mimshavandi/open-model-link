@@ -1,6 +1,6 @@
 # Test plan: the Jobs profile
 
-**Status: all three steps have landed** (`tests/host/test_jobs.py`). What stays uncovered is listed below, under "Not covered". Spec questions J1 to J4 are open as open-model-link#43 to #46. This plan says what the suite will check, what it needs from a host to do so, and in which steps the work lands.
+**Status: all three steps have landed** (`tests/host/test_jobs.py`). What stays uncovered is listed below, under "Not covered". Spec questions J1 to J4 (open-model-link#43 to #46) are decided in the spec, and the tests follow it. This plan says what the suite will check, what it needs from a host to do so, and in which steps the work lands.
 
 Spec: [05-jobs-and-queue.md](../../spec/05-jobs-and-queue.md) §5.2 and §5.4, the Jobs row of [07-conformance.md §7.1](../../spec/07-conformance.md), and `schemas/openapi.yaml` (`JobRequest`, `Job`, `Estimate`, `Limits`).
 
@@ -46,8 +46,10 @@ They follow the existing ones (README, "Test-mode controls"): optional, under `/
    - a segment `input` with an unknown field: `unsupported_parameter`, with `param` as its path (`segments[1].input.…`);
    - a segment `input` with `model` or `stream`, which job inputs don't take: `unsupported_parameter`;
    - a duplicate segment `key`, or a key outside `A-Z a-z 0-9 . _ -` or longer than 128 characters: `invalid_request`;
-   - more segments than `max_job_segments`, and more jobs than `max_queued_jobs`: the error depends on spec question J2, so it is only checked as an error, not as a type, until that is settled.
-4. The order of checks (04 §4.9) for jobs: `invalid_request` before `outside_grant` before `unsupported_parameter`.
+   - more segments than `max_job_segments`: `outside_grant`, with `oml.limit` and `param` `segments` (05 §5.4);
+   - more jobs than `max_queued_jobs`: `queue_full` (05 §5.4);
+   - `options.background` where the grant's `long-render` doesn't allow it: `outside_grant`, with `param` `options.background` (05 §5.2.1). The `jobs` role has a second, foreground-only `long-render` for this.
+4. The order of checks (04 §4.9) for jobs: `invalid_request` before `outside_grant` before `unsupported_parameter`, including a job over `max_job_segments`.
 
 ### States, progress and estimates (§5.2.2)
 5. With `job-hold`: the job stays `queued`. Each `job-step` moves one segment to `done` and raises `progress.segments_done`. The job ends `completed` when every segment is `done`.
@@ -55,7 +57,7 @@ They follow the existing ones (README, "Test-mode controls"): optional, under `/
 7. `GET /oml/v0/jobs` lists the job for `jobs` and not for `other` (per-grant), and `GET /oml/v0/jobs/{id}` from `other` is `job_not_found`.
 
 ### Events (§5.2.3)
-8. `GET /oml/v0/jobs/{id}/events` is `text/event-stream`. Driven by `job-step`, it sends a `segment` event per finished segment and a `state` event when the job ends, then closes. The shape of each event's data is spec question J1; until it is settled, the suite checks only the event names and that the data is JSON.
+8. `GET /oml/v0/jobs/{id}/events` is `text/event-stream`. Driven by `job-step`, it sends a `segment` event per finished segment and a `state` event when the job ends, then closes. Each event's data is checked against its schema: `Job` for `state`, `JobSegment` for `segment`, and `JobProgressEvent` for `progress` (05 §5.2.3).
 9. **Closing the stream doesn't cancel the job**: close it while held, then release and step, and the job still completes.
 
 ### Cancel and user actions (§5.2.3)
@@ -64,7 +66,7 @@ They follow the existing ones (README, "Test-mode controls"): optional, under `/
 
 ### Results and retention (§5.2.4)
 12. `GET /oml/v0/jobs/{id}/segments/{key}` for a `done` chat segment returns the JSON a single chat completion returns (04 §4.5), validated against `ChatCompletion`.
-13. For a segment not yet `done`, and an unknown key: an error. Which one is spec question J3.
+13. For a segment not yet `done`, and an unknown key: `job_not_found` (05 §5.2.4).
 14. `GET /oml/v0/host` states `job_result_retention_seconds` of at least 86400. The suite can't wait 24 hours, so it checks the stated value and that a result is still there at the end of the run.
 15. `DELETE /oml/v0/jobs/{id}`: `204`; then `GET` is `job_not_found`, and so is its result.
 
@@ -76,7 +78,7 @@ They follow the existing ones (README, "Test-mode controls"): optional, under `/
 18. `choice: now`: it leaves `awaiting_approval` and runs to `completed`.
 19. `choice: later`: it becomes `paused`/`scheduled`, and not `awaiting_approval`. Whether `estimate.start_ms` must then reflect the chosen time is part of open-model-link#41, so it is only checked if that is decided.
 20. `choice: refuse`: it ends `cancelled` with `cancelled_by` `user`, and has no done segments.
-21. After the person answers, a `state` event arrives. The test reads the stream from the answer on, so a snapshot the host may or may not send when the stream opens doesn't count (05 §5.2.3 doesn't say either way). The event's data depends on J1 and on open-model-link#41.
+21. After the person answers, a `state` event arrives. The test reads the stream from the answer on, so a snapshot the host may or may not send when the stream opens doesn't count (05 §5.2.3 doesn't say either way). Event data is checked in test 8.
 22. A job from `jobs` (`any_time`) is never `awaiting_approval`.
 
 ### Not covered, with the reason
@@ -86,12 +88,12 @@ They follow the existing ones (README, "Test-mode controls"): optional, under `/
 - Kinds other than `chat`: in the Audio and Media plans.
 
 ## Spec questions found while planning
-These go to the README's list once the tests land, unless they're settled first.
+All four are decided in the spec, as listed here.
 
-- **J1. The events' data.** 05 §5.2.3 names the `state`, `segment` and `progress` events, and `openapi.yaml` gives the stream only as `type: string`. There is no schema for each event's data, so the suite can't check more than names. A `JobEvent` schema would settle it, for example `state` carrying the `Job`, and `segment` carrying the segment.
-- **J2. Which error for a job over a size limit.** 05 §5.4 says "exceeding a limit gives `rate_limited` or `queue_full`". For `max_job_segments` and `max_job_hours`, a job that can never fit, neither fits well: both suggest retrying later, and §5.2.1 says to reject such a job at once. Options: `rate_limited` with `limit`, `queue_full`, or `invalid_request`/`outside_grant` with `param`.
-- **J3. The result of a segment that isn't done.** 05 §5.2.4 doesn't say what `GET …/segments/{key}` answers for a queued, failed or skipped segment, or for an unknown key. `job_not_found` is for the job.
-- **J4. `background: true` when the grant's `long-render` doesn't allow it.** By the pattern of 04 §4.5 it is probably `outside_grant` with `param` `options.background`, but the text doesn't say. The alternative is that the host accepts the job and runs it only while connected.
+- **J1. The events' data.** 05 §5.2.3 names the `state`, `segment` and `progress` events, and `openapi.yaml` gives the stream only as `type: string`. There is no schema for each event's data, so the suite can't check more than names. Decided: each event's data is JSON, the `Job`, the segment, or the progress and estimate (05 §5.2.3, `JobEvent`).
+- **J2. Which error for a job over a size limit.** 05 §5.4 says "exceeding a limit gives `rate_limited` or `queue_full`". For `max_job_segments` and `max_job_hours`, a job that can never fit, neither fits well: both suggest retrying later, and §5.2.1 says to reject such a job at once. Decided: `outside_grant` with `oml.limit` and `param` for the size limits; `queue_full` and `rate_limited` for the limits that clear with time (05 §5.4).
+- **J3. The result of a segment that isn't done.** 05 §5.2.4 doesn't say what `GET …/segments/{key}` answers for a queued, failed or skipped segment, or for an unknown key. Decided: only a `done` segment has a result, and otherwise the host answers `job_not_found` (05 §5.2.4).
+- **J4. `background: true` when the grant's `long-render` doesn't allow it.** By the pattern of 04 §4.5 it is probably `outside_grant` with `param` `options.background`, Decided: `outside_grant` with `param` `options.background` (05 §5.2.1).
 
 ## Steps
 Each step is one PR, with the stub host made to pass its own tests.

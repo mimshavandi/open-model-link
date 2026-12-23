@@ -526,7 +526,7 @@ paths:
       summary: Server-sent events (state, segment, progress). Closing the stream does not cancel the job.
       responses:
         '200':
-          description: Event stream.
+          description: Event stream. Each event's data is JSON (spec/05-jobs-and-queue.md §5.2.3), as JobEvent describes.
           content:
             text/event-stream:
               schema: { type: string }
@@ -918,25 +918,42 @@ components:
         cancelled_by: { enum: [app, user, null] }
         created_at: { type: string, format: date-time }
         ended_at: { type: [string, 'null'], format: date-time }
-        progress:
-          type: object
-          required: [segments_total, segments_done]
-          properties:
-            segments_total: { type: integer }
-            segments_done: { type: integer }
-            fraction: { type: number, minimum: 0, maximum: 1 }
+        progress: { $ref: '#/components/schemas/JobProgress' }
         estimate: { $ref: '#/components/schemas/Estimate' }
         error: { $ref: '#/components/schemas/ErrorBody' }
         segments:
           type: array
-          items:
-            type: object
-            required: [key, state]
-            properties:
-              key: { type: string }
-              state: { enum: [queued, running, done, failed, skipped] }
-              result: { type: string, description: Path of the result. }
-              error: { $ref: '#/components/schemas/ErrorBody' }
+          items: { $ref: '#/components/schemas/JobSegment' }
+    JobProgress:
+      type: object
+      required: [segments_total, segments_done]
+      properties:
+        segments_total: { type: integer }
+        segments_done: { type: integer }
+        fraction: { type: number, minimum: 0, maximum: 1 }
+    JobSegment:
+      type: object
+      required: [key, state]
+      properties:
+        key: { type: string }
+        state: { enum: [queued, running, done, failed, skipped] }
+        result: { type: string, description: Path of the result. }
+        error: { $ref: '#/components/schemas/ErrorBody' }
+    JobProgressEvent:
+      type: object
+      required: [progress, estimate]
+      properties:
+        progress: { $ref: '#/components/schemas/JobProgress' }
+        estimate: { $ref: '#/components/schemas/Estimate' }
+    JobEvent:
+      description: >-
+        The data of one job event, by event name (spec/05-jobs-and-queue.md §5.2.3):
+        `state` carries a Job, `segment` a JobSegment, `progress` a JobProgressEvent.
+        The event name says which; a Job also matches JobProgressEvent, so this is anyOf.
+      anyOf:
+        - { $ref: '#/components/schemas/Job' }
+        - { $ref: '#/components/schemas/JobSegment' }
+        - { $ref: '#/components/schemas/JobProgressEvent' }
     QueueState:
       type: object
       required: [items, host_state]
