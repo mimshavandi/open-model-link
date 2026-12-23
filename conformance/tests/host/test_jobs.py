@@ -19,6 +19,7 @@ from oml_conformance import sse
 from oml_conformance.client import assert_error, assert_json_content_type
 from oml_conformance.controls import JOB_APPROVAL, JOB_HOLD, JOB_USER, RESTART
 from oml_conformance.schemas import assert_valid_component, assert_valid_response
+from oml_conformance.testing import Background
 
 pytestmark = pytest.mark.profile("jobs")
 
@@ -411,6 +412,7 @@ def test_ask_waits_for_the_person(ask, ask_grant, ask_made, background):
     extra = {"options": {"background": True}} if background else {}
     job = create(ask, job_body(_ask_cap(ask_grant), 1, **extra), ask_made)
     _awaiting(ask, job["id"])
+    # This only shows the job stayed waiting for half a second, not that it never starts.
     time.sleep(0.5)
     _awaiting(ask, job["id"])
 
@@ -444,18 +446,32 @@ def test_ask_refused_is_cancelled_by_the_user(ask, ask_grant, job_approval, ask_
 
 
 def test_ask_answer_shows_in_events(ask, ask_grant, job_approval, ask_made):
-    """21: the person's answer shows as a state event (§5.2.3). What the event
-    holds is open-model-link#43 and #41, so only that one comes is checked."""
+    """21: after the person answers, a state event arrives (§5.2.3). A host may
+    or may not send a snapshot when the stream opens, so only events read from
+    the answer on count. What the event holds is open-model-link#43 and #41, so
+    only that one comes is checked."""
     job = create(ask, job_body(_ask_cap(ask_grant), 1), ask_made)
     _awaiting(ask, job["id"])
     resp = ask.open("GET", f"{JOBS}/{job['id']}/events", timeout=30)
     try:
         assert resp.status == 200, f"expected 200, got HTTP {resp.status}"
+        events: list[tuple[float, str]] = []
+
+        def read() -> None:
+            for item in sse.parse(resp.iter_lines()):
+                if item.comment is None:
+                    events.append((time.monotonic(), item.event.event))
+
+        reader = Background(read)
+        time.sleep(0.5)  # let anything sent on opening arrive before the answer
+        answered = time.monotonic()
         job_approval.approve_job(job["id"], "refuse")
-        names = _event_names(resp)
+        assert reader.join(10), "the event stream didn't end after the job was cancelled"
+        assert reader.error is None, repr(reader.error)
     finally:
         resp.close()
-    assert "state" in names, f"the person's answer must show as a state event, got {names}"
+    after = [name for at, name in events if at > answered]
+    assert "state" in after, f"a state event must follow the answer; after it came {after}, before it {len(events) - len(after)}"
 
 
 def test_any_time_never_awaits_approval(jobs, job_cap, made):

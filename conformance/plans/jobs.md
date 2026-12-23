@@ -76,7 +76,7 @@ They follow the existing ones (README, "Test-mode controls"): optional, under `/
 18. `choice: now`: it leaves `awaiting_approval` and runs to `completed`.
 19. `choice: later`: it becomes `paused`/`scheduled`, and not `awaiting_approval`. Whether `estimate.start_ms` must then reflect the chosen time is part of open-model-link#41, so it is only checked if that is decided.
 20. `choice: refuse`: it ends `cancelled` with `cancelled_by` `user`, and has no done segments.
-21. The `state` events of tests 17 to 20 show each change. Their data shape depends on J1 and on open-model-link#41.
+21. After the person answers, a `state` event arrives. The test reads the stream from the answer on, so a snapshot the host may or may not send when the stream opens doesn't count (05 §5.2.3 doesn't say either way). The event's data depends on J1 and on open-model-link#41.
 22. A job from `jobs` (`any_time`) is never `awaiting_approval`.
 
 ### Not covered, with the reason
