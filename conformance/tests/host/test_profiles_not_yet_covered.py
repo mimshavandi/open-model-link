@@ -1,7 +1,8 @@
 """Audio, Jobs and Media profiles (spec/07-conformance.md §7.1).
 
-Only a few cheap Jobs checks exist so far. The rest are skeletons, skipped
-with "not yet covered", so that the gaps show in every run.
+Jobs checks are in test_jobs.py (step 1 of conformance/plans/jobs.md). What
+the later steps add, and the Audio and Media profiles, are skeletons here,
+skipped with "not yet covered", so that the gaps show in every run.
 """
 
 from __future__ import annotations
@@ -31,13 +32,10 @@ def test_unknown_job_is_job_not_found(primary):
 @pytest.mark.parametrize(
     "what",
     [
-        "create a job; whole-job checks before 202 (§5.2.1)",
-        "segments saved before done; no re-render after restart (§5.2.2)",
-        "estimates measured, rough or null (§5.2.2)",
-        "events stream; closing it does not cancel (§5.2.3)",
-        "cancel: queued segments become skipped (§5.2.3)",
-        "results and stated retention (§5.2.4)",
-        "per-app limits max_queued_jobs, max_job_segments, max_job_hours (§5.4)",
+        "user pause, resume and cancel on the host (§5.2.3); plan step 2",
+        "asking for each job: awaiting_approval, now, later, refuse (§5.4); plan step 2",
+        "segments saved before done; no re-render after restart (§5.2.2); plan step 3",
+        "per-app limit max_job_hours (§5.4)",
     ],
 )
 def test_jobs_skeleton(what):

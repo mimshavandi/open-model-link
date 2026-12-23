@@ -1,0 +1,322 @@
+"""Jobs profile, step 1 of conformance/plans/jobs.md: creating a job, states and
+progress, events, cancel, results and deletion (spec/05-jobs-and-queue.md §5.2).
+
+Chat jobs only, from the fixture's optional `jobs` role. Tests that need a job
+to wait use the optional `job-hold` test-mode control, and skip without it.
+Numbers in the docstrings are the plan's test numbers.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+
+import pytest
+
+from oml_conformance import sse
+from oml_conformance.client import assert_error, assert_json_content_type
+from oml_conformance.controls import JOB_HOLD
+from oml_conformance.schemas import assert_valid_component, assert_valid_response
+
+pytestmark = pytest.mark.profile("jobs")
+
+JOBS = "/oml/v0/jobs"
+UNKNOWN = "oml_conformance_unknown_field"
+ENDED = ("completed", "failed", "cancelled")
+
+
+@pytest.fixture(scope="session")
+def jobs_grant(grant_fixture):
+    if not grant_fixture.has("jobs"):
+        pytest.skip("grants fixture has no `jobs` role")
+    return grant_fixture["jobs"]
+
+
+@pytest.fixture(scope="session")
+def jobs(client_for, jobs_grant):
+    return client_for("jobs")
+
+
+@pytest.fixture(scope="session")
+def job_cap(jobs_grant) -> str:
+    """A bound chat capability that the grant's long-render names in `for`."""
+    for c in jobs_grant.manifest["capabilities"]:
+        if c["type"] == "long-render" and c["id"] in jobs_grant.capabilities:
+            for cap in c["constraints"]["for"]:
+                if cap in jobs_grant.bound("chat"):
+                    return cap
+    pytest.skip("the `jobs` role has no long-render for a bound chat capability")
+
+
+@pytest.fixture
+def made(jobs):
+    """Job ids a test created; deleted afterwards, so the job limit isn't used up."""
+    ids: list[str] = []
+    yield ids
+    for job_id in ids:
+        jobs.call("DELETE", f"{JOBS}/{job_id}")
+
+
+@pytest.fixture
+def held_jobs(controls):
+    if not controls.offers(JOB_HOLD):
+        pytest.skip("host offers no job-hold test-mode control, so a job can't be kept waiting")
+    controls.hold_jobs()
+    yield controls
+    controls.release_jobs()
+
+
+def job_body(cap: str, n: int = 2, **extra) -> dict:
+    segments = [{"key": f"part-{i}", "input": {"messages": [{"role": "user", "content": f"Part {i}."}]}} for i in range(n)]
+    return {"capability": cap, "kind": "chat", "segments": segments, **extra}
+
+
+def create(client, body: dict, made: list[str]) -> dict:
+    r = client.post(JOBS, body)
+    assert r.status == 202, f"POST {JOBS}: expected 202, got {r.describe()}"
+    assert_json_content_type(r)
+    job = r.json()
+    assert_valid_response(JOBS, "post", "202", job)
+    made.append(job["id"])
+    return job
+
+
+def get_job(client, job_id: str) -> dict:
+    job = client.get_ok(f"{JOBS}/{job_id}")
+    assert_valid_response(f"{JOBS}/{{job_id}}", "get", "200", job)
+    return job
+
+
+def wait_ended(client, job_id: str, timeout: float = 30.0) -> dict:
+    deadline = time.monotonic() + timeout
+    while True:
+        job = get_job(client, job_id)
+        if job["state"] in ENDED or time.monotonic() > deadline:
+            return job
+        time.sleep(0.2)
+
+
+def job_ids(client) -> set[str]:
+    data = client.get_ok(JOBS)
+    assert_valid_response(JOBS, "get", "200", data)
+    return {j["id"] for j in data["jobs"]}
+
+
+def assert_refused(r) -> None:
+    """An error whose type the spec leaves open: any valid error response."""
+    assert r.status >= 400, f"expected an error, got {r.describe()}"
+    assert_json_content_type(r)
+    assert_valid_component("ErrorResponse", r.json())
+
+
+# --- creating a job (§5.2.1) --------------------------------------------------
+
+
+def test_create_job(jobs, job_cap, made):
+    """1: 202 with the job, its segments under the keys sent."""
+    job = create(jobs, job_body(job_cap), made)
+    assert job["state"] in ("queued", "running", "completed"), f"a new job can't be {job['state']!r}"
+    assert [s["key"] for s in job.get("segments", [])] == ["part-0", "part-1"]
+    assert job["progress"]["segments_total"] == 2
+
+
+def test_create_job_by_model_id(jobs, jobs_grant, job_cap, made):
+    """2: `model` may name a bound model, as for chat (04 §4.2)."""
+    create(jobs, job_body(job_cap, model=jobs_grant.capabilities[job_cap][0]), made)
+
+
+def test_grant_without_long_render_is_outside_grant(primary, chat_cap):
+    """3: from a grant with no long-render, a job is outside_grant."""
+    before = job_ids(primary)
+    assert_error(primary.post(JOBS, job_body(chat_cap)), "outside_grant")
+    assert job_ids(primary) == before, "a refused job must not be created"
+
+
+def _with(job_cap: str, change) -> dict:
+    body = job_body(job_cap)
+    change(body)
+    return body
+
+
+def _set_input(i: int, key: str, value):
+    def change(body):
+        body["segments"][i]["input"][key] = value
+
+    return change
+
+
+def _set_key(i: int, key: str):
+    def change(body):
+        body["segments"][i]["key"] = key
+
+    return change
+
+
+@pytest.mark.parametrize(
+    "name,change,error,param",
+    [
+        ("capability not in for", lambda b: b.update(capability="oml-conformance-no-such-capability"), "outside_grant", None),
+        ("unknown input field", _set_input(1, UNKNOWN, 1), "unsupported_parameter", f"segments[1].input.{UNKNOWN}"),
+        ("model in an input", _set_input(0, "model", "x"), "unsupported_parameter", "segments[0].input.model"),
+        ("stream in an input", _set_input(0, "stream", True), "unsupported_parameter", "segments[0].input.stream"),
+        ("duplicate key", _set_key(1, "part-0"), "invalid_request", None),
+        ("key with a space", _set_key(0, "part 0"), "invalid_request", None),
+        ("key of 129 characters", _set_key(0, "k" * 129), "invalid_request", None),
+    ],
+)
+def test_whole_job_checks(jobs, job_cap, name, change, error, param):
+    """3: a job the host can already see is wrong is refused at once, and not created."""
+    before = job_ids(jobs)
+    assert_error(jobs.post(JOBS, _with(job_cap, change)), error, param=param)
+    assert job_ids(jobs) == before, f"{name}: a refused job must not be created"
+
+
+def test_too_many_segments_is_refused(jobs, jobs_grant, job_cap):
+    """3: over max_job_segments. Which error is open-model-link#44."""
+    before = job_ids(jobs)
+    assert_refused(jobs.post(JOBS, job_body(job_cap, jobs_grant.limits["max_job_segments"] + 1)))
+    assert job_ids(jobs) == before, "a refused job must not be created"
+
+
+def test_too_many_jobs_is_refused(jobs, jobs_grant, job_cap, held_jobs, made):
+    """3: over max_queued_jobs. 05 §5.4 allows rate_limited or queue_full."""
+    for _ in range(jobs_grant.limits["max_queued_jobs"]):
+        create(jobs, job_body(job_cap, 1), made)
+    r = jobs.post(JOBS, job_body(job_cap, 1))
+    assert_refused(r)
+    assert r.json()["error"]["type"] in ("rate_limited", "queue_full"), r.describe()
+
+
+@pytest.mark.parametrize(
+    "first,change",
+    [
+        ("invalid_request", lambda b: (b.update(capability="oml-conformance-no-such-capability"), _set_key(1, "part-0")(b))),
+        ("outside_grant", lambda b: b.update(capability="oml-conformance-no-such-capability", **{UNKNOWN: 1})),
+    ],
+)
+def test_order_of_checks(jobs, job_cap, first, change):
+    """4: the order of 04 §4.9 holds for jobs too."""
+    assert_error(jobs.post(JOBS, _with(job_cap, change)), first)
+
+
+# --- states and progress (§5.2.2) ---------------------------------------------
+
+
+def test_held_job_steps_to_completed(jobs, job_cap, held_jobs, made):
+    """5, 6: a held job stays queued; each step finishes one segment; then completed."""
+    job = create(jobs, job_body(job_cap, 3), made)
+    job = get_job(jobs, job["id"])
+    assert job["state"] == "queued", f"a held job must not start, got {job['state']!r}"
+    assert job["progress"]["segments_done"] == 0
+    held_jobs.step_job(job["id"])
+    job = get_job(jobs, job["id"])
+    assert job["progress"]["segments_done"] == 1
+    assert job["state"] in ("queued", "running")
+    held_jobs.step_job(job["id"], 2)
+    job = get_job(jobs, job["id"])
+    assert job["state"] == "completed", f"every segment is done, so the job is completed, got {job['state']!r}"
+    assert all(s["state"] == "done" for s in job["segments"])
+
+
+def test_jobs_are_per_grant(jobs, other, job_cap, made):
+    """7: an app sees its own jobs, never another app's."""
+    job = create(jobs, job_body(job_cap, 1), made)
+    assert job["id"] in job_ids(jobs)
+    assert job["id"] not in job_ids(other), "another app's job must not be listed"
+    assert_error(other.get(f"{JOBS}/{job['id']}"), "job_not_found")
+
+
+# --- events (§5.2.3) ----------------------------------------------------------
+
+
+def _events(resp) -> list[tuple[str, object]]:
+    out = []
+    for item in sse.parse(resp.iter_lines()):
+        if item.comment is not None:
+            continue
+        ev = item.event
+        assert ev.event != "__unterminated__", "the event stream ended in the middle of an event"
+        out.append((ev.event, json.loads(ev.data)))
+    return out
+
+
+def test_events_follow_the_job(jobs, job_cap, held_jobs, made):
+    """8: a segment event per finished segment, then a state event, then the stream ends.
+    What each event's data holds is open-model-link#43, so only names and JSON are checked."""
+    job = create(jobs, job_body(job_cap, 2), made)
+    resp = jobs.open("GET", f"{JOBS}/{job['id']}/events", timeout=30)
+    try:
+        assert resp.status == 200, f"expected 200, got HTTP {resp.status}"
+        ctype = (resp.header("content-type") or "").split(";")[0].strip().lower()
+        assert ctype == "text/event-stream", f"§5.2.3: events are text/event-stream, got {ctype!r}"
+        held_jobs.step_job(job["id"], 2)
+        events = _events(resp)
+    finally:
+        resp.close()
+    names = [name for name, _ in events]
+    assert set(names) <= {"state", "segment", "progress"}, f"§5.2.3 names state, segment and progress, got {names}"
+    assert names.count("segment") == 2, f"expected a segment event per finished segment, got {names}"
+    assert names[-1] == "state", f"the last event must be the job's state, got {names}"
+
+
+def test_closing_events_does_not_cancel(jobs, job_cap, held_jobs, made):
+    """9: closing the event stream doesn't cancel the job."""
+    job = create(jobs, job_body(job_cap, 2), made)
+    resp = jobs.open("GET", f"{JOBS}/{job['id']}/events", timeout=30)
+    resp.close()
+    held_jobs.step_job(job["id"], 2)
+    assert wait_ended(jobs, job["id"])["state"] == "completed"
+
+
+# --- cancel (§5.2.3) ----------------------------------------------------------
+
+
+def test_cancel(jobs, job_cap, held_jobs, made):
+    """10: done segments keep their results; queued ones become skipped."""
+    job = create(jobs, job_body(job_cap, 2), made)
+    held_jobs.step_job(job["id"])
+    r = jobs.post(f"{JOBS}/{job['id']}/cancel")
+    assert r.status == 200, f"POST cancel: expected 200, got {r.describe()}"
+    job = r.json()
+    assert_valid_response(f"{JOBS}/{{job_id}}/cancel", "post", "200", job)
+    assert job["state"] == "cancelled" and job.get("cancelled_by") == "app", job
+    states = {s["key"]: s["state"] for s in job["segments"]}
+    assert states == {"part-0": "done", "part-1": "skipped"}, states
+    assert jobs.get(f"{JOBS}/{job['id']}/segments/part-0").status == 200, "a done segment keeps its result"
+
+
+# --- results and deletion (§5.2.4) --------------------------------------------
+
+
+def test_result_is_a_chat_completion(jobs, job_cap, made):
+    """12, 14: a done chat segment's result is a chat completion, and is still there later."""
+    job = create(jobs, job_body(job_cap, 1), made)
+    assert wait_ended(jobs, job["id"])["state"] == "completed"
+    for _ in range(2):
+        r = jobs.get(f"{JOBS}/{job['id']}/segments/part-0")
+        assert r.status == 200, f"expected the result, got {r.describe()}"
+        assert_json_content_type(r)
+        assert_valid_component("ChatCompletion", r.json())
+
+
+def test_no_result_before_done(jobs, job_cap, held_jobs, made):
+    """13: no result for a segment that isn't done, or a key the job lacks.
+    Which error is open-model-link#45."""
+    job = create(jobs, job_body(job_cap, 1), made)
+    assert_refused(jobs.get(f"{JOBS}/{job['id']}/segments/part-0"))
+    assert_refused(jobs.get(f"{JOBS}/{job['id']}/segments/oml-conformance-no-such-key"))
+
+
+def test_stated_retention(host_info):
+    """14: the host states a result retention of at least 24 hours."""
+    assert host_info["job_result_retention_seconds"] >= 86400, "§5.2.4: retention must be at least 24 hours"
+
+
+def test_delete(jobs, job_cap, made):
+    """15: DELETE removes the job and its results."""
+    job = create(jobs, job_body(job_cap, 1), made)
+    wait_ended(jobs, job["id"])
+    r = jobs.call("DELETE", f"{JOBS}/{job['id']}")
+    assert r.status == 204, f"DELETE: expected 204, got {r.describe()}"
+    assert_error(jobs.get(f"{JOBS}/{job['id']}"), "job_not_found")
+    assert_error(jobs.get(f"{JOBS}/{job['id']}/segments/part-0"), "job_not_found")
