@@ -123,8 +123,8 @@ The four grants have fixed roles:
 
 | Role | Must have | Used for |
 |---|---|---|
-| `primary` | A chat capability with a bound model. Optional: an approved chat capability with no model (tests `capability_missing`), a refused chat capability (tests `outside_grant`), an embeddings capability with a bound model (runs the embeddings checks), a vision capability with a bound model. | Most host checks. |
-| `other` | A chat capability bound to a model that `primary` does not have. No embeddings capability. | Grant boundaries: `outside_grant`, per-app grants, models and queue. |
+| `primary` | A chat capability with a bound model. Optional: the `tool_calls` and `json_output` constraints on it (tests fields inside `tools` and `response_format`), an approved chat capability with no model (tests `capability_missing`), a refused chat capability (tests `outside_grant`), an embeddings capability with a bound model (runs the embeddings checks), a vision capability with a bound model. | Most host checks. |
+| `other` | A chat capability bound to a model that `primary` does not have. No embeddings capability. Best without the `tool_calls` and `json_output` constraints (tests `outside_grant` for them). | Grant boundaries: `outside_grant`, per-app grants, models and queue. |
 | `revoke-self` | A chat capability with a bound model. | The app ends its own grant (`DELETE /oml/v0/grant`). |
 | `revoke-user` | A chat capability with a bound model. | The user revokes the grant (the `revoke` control). |
 
@@ -196,16 +196,19 @@ Profiles and requirements from [spec/07-conformance.md](../spec/07-conformance.m
 | `GET /oml/v0/queue` matches `QueueState` | Core | 05 §5.3 | Covered |
 | An endpoint id with no grant gets no answer | Core | 02 §2.6 | Covered (over the loopback binding) |
 | `grant_revoked` after the app ends its grant | Core | 01 §1.6 | Covered |
-| `grant_revoked` after the user revokes; queued work is cancelled | Core | 01 §1.6 | Covered if the host offers the controls |
-| Error bodies: shape (`ErrorResponse`), HTTP status per type, no file paths in messages | Core | 04 §4.9 | Covered for every error the suite triggers: `invalid_request`, `unsupported_parameter`, `outside_grant`, `capability_missing`, `queue_busy`, `payload_too_large`, `grant_revoked` |
+| `grant_revoked` after the user revokes | Core | 01 §1.6 | Covered if the host offers the `revoke` control |
+| A request waiting in the queue is answered `grant_revoked` when the grant ends | Core | 01 §1.6 | Covered if the host offers `queue-hold` |
+| `unknown_endpoint` for a path the host doesn't serve; `method_not_allowed` with an `Allow` header | Core | 04 §4.9 | Covered |
+| Error bodies: shape (`ErrorResponse`, with the details each type requires), HTTP status per type, no file paths in messages | Core | 04 §4.9 | Covered for every error the suite triggers: `invalid_request`, `unknown_endpoint`, `method_not_allowed`, `unsupported_parameter`, `outside_grant`, `capability_missing`, `queue_busy`, `payload_too_large`, `grant_revoked` |
+| Order of checks: a request that breaks two rules gets the first failing check's error | Chat | 04 §4.9 | Covered for pairs of the checks from the path to `unsupported_parameter`; the last needs `queue-hold` |
 | Chat completion by capability id and by model id; supported and ignored fields accepted; all roles | Chat | 04 §4.2, §4.5 | Covered |
-| `unsupported_parameter` for unknown fields and for fields named as unsupported | Chat | 04 §4.1, §4.5, 07 §7.2.4 | Covered (top-level fields) |
+| `unsupported_parameter` for unknown fields and for fields named as unsupported, at every level, with `param` as the path; `null` counts as absent; the app's JSON Schemas aren't checked; `n` other than 1 | Chat | 04 §4.1, §4.5, 07 §7.2.4 | Covered; fields inside `tools` need a capability with `tool_calls` |
 | Remote image URLs refused | Chat | 04 §4.5 | Covered if the fixture has a vision capability |
-| `outside_grant`: refused capability, model bound to another app, capability not in the manifest (an embeddings model of the host, asked for by `other`, whose manifest has no embeddings) | Chat | 03 §3.4 | Covered; the last needs an embeddings model in `primary` |
-| `capability_missing` with the capability id and type | Chat | 03 §3.6 | Covered |
-| Streaming: `text/event-stream`, `data:` events, `chat.completion.chunk`, ends with `data: [DONE]`; `include_usage` | Chat | 04 §4.4, §4.5 | Covered |
+| `outside_grant`: refused capability (with `oml.capability`), model bound to another app, an unknown model, capability not in the manifest (an embeddings model of the host, asked for by `other`, whose manifest has no embeddings), JSON output or tools without their constraint | Chat | 03 §3.4, 04 §4.5 | Covered; the manifest case needs an embeddings model in `primary`, the constraint cases a bound chat capability without the constraint |
+| `capability_missing` with the capability id and type; `host_link` left out rather than empty | Chat | 03 §3.6, 04 §4.2 | Covered |
+| Streaming: `text/event-stream`, `data:` events matching `ChatCompletionChunk`, ends with `data: [DONE]`; `include_usage` | Chat | 04 §4.4, §4.5 | Covered |
 | `queue_busy` at once when the estimate exceeds `OML-Max-Wait` | Chat | 05 §5.1, 07 §7.2.5 | Covered if the host offers `queue-hold` |
-| `null` estimate when the host has none | Chat | 05 §5.3, 07 §7.2.6 | Covered if the host offers `queue-hold` |
+| `null` estimate, and `null` `basis`, when the host has none | Chat | 05 §5.2.2, §5.3, 07 §7.2.6 | Covered if the host offers `queue-hold` |
 | Queue shows only this app's work | Chat | 05 §5.3 | Covered if the host offers `queue-hold` |
 | Queue events as SSE comments, if sent | Chat | 04 §4.4 | Covered if the host offers `queue-hold` and sends them (a MAY) |
 | Embeddings: string and array input, base64, unknown field, token-array input refused | Chat | 04 §4.6 | Covered if the fixture has an embeddings capability |
@@ -235,18 +238,8 @@ Each item below is also listed as a skipped test in `tests/test_not_covered.py`.
 Where the spec text does not say what a host must do, the suite does not guess. It skips the check, or checks only what the text says. These questions came up while writing it:
 
 1. **`OML-Max-Wait` with no estimate.** 05 §5.1 says a host MUST answer `queue_busy` if it estimates a longer wait than `OML-Max-Wait`. It does not say what to do when the host has no estimate. Hold the request, or answer `queue_busy` with `estimated_wait_ms: null`? The test is skipped.
-2. **"At once" is not defined** (05 §5.1, 01 §1.6). The suite reads it as "within 2 seconds" for `queue_busy`, and allows 5 seconds for a queued request to end after revocation.
-3. **What a queued request receives when its grant is revoked.** 01 §1.6 says the host closes the app's connections and cancels its work. The waiting exchange could get no answer, `grant_revoked`, or `cancelled` (499, with `cancelled_by: user`). The suite only checks that it does not complete.
-4. **How long `grant_revoked` is answered.** 01 §1.6 says the host MUST refuse every new request with `grant_revoked`, but also that it MAY keep the ended grant's `app_id` for up to 30 days to do so, and 02 §2.6 says other connections are closed without an answer. The suite checks only requests sent right after the grant ends.
-5. **A `model` that is neither a model id nor a capability id of the manifest.** 03 §3.4 gives `outside_grant` for "a model id not bound to the capability", but an unknown string may also be `invalid_request`. The suite tests only a model that exists but is bound to another app.
-6. **Errors for missing grant constraints.** 04 §4.5 says JSON response formats "need the `json_output` constraint" and tools need `tool_calls`, but not which error a host answers when they are missing (`outside_grant` or `unsupported_parameter`). Not tested.
-7. **`n` other than 1.** 04 §4.5 says "Only `1`" but not which error. Not tested.
-8. **Order of checks.** When a request breaks two rules (for example an image part sent to a capability that is not `vision`, or an unknown field together with a model outside the grant), the spec does not say which error wins. The suite sends requests that break one rule at a time.
-9. **Nested unknown fields.** 04 §4.1 "no silent ignoring" does not say whether it applies inside objects (`messages[]` items, `stream_options`). The suite tests top-level fields only.
-10. **Unknown paths.** There is no error type, or status, for a path a host does not serve, for example `/v1/audio/speech` on a host without Audio. The stub answers `invalid_request`; the suite does not test it.
-11. **No schema for streamed chunks.** `openapi.yaml` has no `chat.completion.chunk` schema. The suite checks the chunk shape by hand (`object`, `id`, `created`, `model`, `choices[].index`, `choices[].delta`, `finish_reason`).
-12. **Which `oml` details are required.** The §4.9 table lists `oml` details per type, without MUST. The suite requires them only where the text says the error "carries" them: `capability` for `capability_missing` (03 §3.6), and `position` and `estimated_wait_ms` for `queue_busy` (05 §5.1). Elsewhere it checks them only when present.
-13. **`basis` when the estimate is `null`.** The 05 §5.3 example shows `"basis": null` next to a `null` estimate, but the text doesn't require it. Not tested.
+2. **"At once" is not defined** (05 §5.1, 01 §1.6). The suite reads it as "within 2 seconds" for `queue_busy`, and allows 5 seconds for a queued request to be answered after its grant ends.
+3. **An image part sent to a capability that is not `vision`.** 04 §4.5 says image parts need the `vision` capability, but not which error a host answers for a `chat` capability: `outside_grant` (the capability) or `unsupported_parameter` (the part). Not tested.
 
 ## Layout
 

@@ -9,12 +9,24 @@ import pytest
 
 from oml_conformance import sse
 from oml_conformance.client import assert_error, assert_json_content_type
-from oml_conformance.schemas import assert_valid_response
+from oml_conformance.schemas import assert_valid_component, assert_valid_response
 from oml_conformance.testing import chat_body
 
 pytestmark = pytest.mark.profile("chat")
 
 CHAT = "/v1/chat/completions"
+UNKNOWN = "oml_conformance_unknown_field"
+TOOL = {"type": "function", "function": {"name": "lookup", "parameters": {"type": "object"}}}
+
+
+def _chat_capability(grant_fixture, constraint: str, has: bool) -> tuple[str, str]:
+    """(grant role, chat capability id with a bound model) whose `constraint` is on (has) or off."""
+    for role in ("primary", "other"):
+        g = grant_fixture[role]
+        for cap in g.bound("chat"):
+            if bool(g.manifest_capability(cap).get("constraints", {}).get(constraint)) == has:
+                return role, cap
+    pytest.skip(f"grants fixture has no bound chat capability {'with' if has else 'without'} {constraint}")
 
 
 def _completion(r, models: list[str]) -> dict:
@@ -97,6 +109,69 @@ def test_unknown_field_is_refused(primary, chat_cap):
     assert_error(r, "unsupported_parameter", param=field)
 
 
+def test_null_fields_count_as_absent(primary, chat_cap, chat_models):
+    """§4.1: a field whose value is null is treated as absent, at every level, so a
+    client can send back a message as it kept it."""
+    body = {
+        "model": chat_cap,
+        "messages": [
+            {"role": "user", "content": "Hi.", "name": None},
+            {"role": "assistant", "content": "Hello.", "refusal": None},
+            {"role": "user", "content": [{"type": "text", "text": "Again.", UNKNOWN: None}]},
+        ],
+        "stream": None,
+        UNKNOWN: None,
+    }
+    _completion(primary.post(CHAT, body), chat_models)
+
+
+@pytest.mark.parametrize(
+    "where",
+    ["messages[0]", "messages[0].content[0]", "stream_options", "response_format"],
+)
+def test_nested_unknown_field_is_refused(primary, chat_cap, where):
+    """§4.1: no silent ignoring applies inside the objects the spec defines, and
+    `param` gives the field's path."""
+    body = chat_body(chat_cap, stream=True, stream_options={"include_usage": True}, response_format={"type": "text"})
+    body["messages"][0]["content"] = [{"type": "text", "text": "Say hello."}]
+    target = {
+        "messages[0]": body["messages"][0],
+        "messages[0].content[0]": body["messages"][0]["content"][0],
+        "stream_options": body["stream_options"],
+        "response_format": body["response_format"],
+    }[where]
+    target[UNKNOWN] = 1
+    assert_error(primary.post(CHAT, body), "unsupported_parameter", param=f"{where}.{UNKNOWN}")
+
+
+@pytest.mark.parametrize("where", ["tools[0]", "tools[0].function"])
+def test_unknown_field_in_a_tool_is_refused(client_for, grant_fixture, where):
+    """§4.1: also inside the items of `tools`."""
+    role, cap = _chat_capability(grant_fixture, "tool_calls", True)
+    tool = json.loads(json.dumps(TOOL))
+    (tool if where == "tools[0]" else tool["function"])[UNKNOWN] = 1
+    r = client_for(role).post(CHAT, chat_body(cap, tools=[tool]))
+    assert_error(r, "unsupported_parameter", param=f"{where}.{UNKNOWN}")
+
+
+def test_app_json_is_not_checked_for_unknown_fields(client_for, grant_fixture):
+    """§4.1: the JSON Schemas in tools[].function.parameters and
+    response_format.json_schema are the app's data, not request fields."""
+    role, cap = _chat_capability(grant_fixture, "tool_calls", True)
+    g = grant_fixture[role]
+    if not g.manifest_capability(cap).get("constraints", {}).get("json_output"):
+        pytest.skip(f"{cap} has tool_calls but not json_output")
+    schema = {"type": "object", "x-oml-conformance": {"anything": 1}}
+    tool = {"type": "function", "function": {"name": "lookup", "parameters": schema}}
+    rf = {"type": "json_schema", "json_schema": {"name": "answer", "schema": schema}}
+    _completion(client_for(role).post(CHAT, chat_body(cap, tools=[tool], response_format=rf)), g.capabilities[cap])
+
+
+def test_n_other_than_one_is_unsupported_parameter(primary, chat_cap):
+    """§4.5: `n` is only 1; another value is unsupported_parameter."""
+    assert_error(primary.post(CHAT, chat_body(chat_cap, n=2)), "unsupported_parameter", param="n")
+
+
 @pytest.mark.parametrize(
     "field,value",
     [
@@ -166,8 +241,31 @@ def test_refused_capability_is_outside_grant(primary, primary_grant):
         pytest.skip("grants fixture has no refused chat capability in the primary grant")
     err = assert_error(primary.post(CHAT, chat_body(refused[0])), "outside_grant")
     cap = err.get("oml", {}).get("capability")
-    if cap is not None:
-        assert cap.get("id") == refused[0]
+    assert cap is not None and cap.get("id") == refused[0], (
+        f"§4.9: outside_grant for one capability carries oml.capability, got {cap!r}"
+    )
+
+
+def test_unknown_model_is_outside_grant(primary):
+    """§3.4: a `model` that is neither a model bound to the grant nor a capability
+    id of the manifest is outside_grant, whether or not the host has it."""
+    assert_error(primary.post(CHAT, chat_body("oml-conformance-no-such-model")), "outside_grant")
+
+
+@pytest.mark.parametrize(
+    "constraint,field,value",
+    [
+        ("json_output", "response_format", {"type": "json_object"}),
+        ("json_output", "response_format", {"type": "json_schema", "json_schema": {"name": "a", "schema": {}}}),
+        ("tool_calls", "tools", [TOOL]),
+    ],
+)
+def test_missing_constraint_is_outside_grant(client_for, grant_fixture, constraint, field, value):
+    """§4.5: JSON output needs json_output, and tools need tool_calls; without
+    them the request is outside_grant, and `param` names the field."""
+    role, cap = _chat_capability(grant_fixture, constraint, False)
+    r = client_for(role).post(CHAT, chat_body(cap, **{field: value}))
+    assert_error(r, "outside_grant", param=field)
 
 
 def test_model_not_bound_to_this_app_is_outside_grant(primary, other_grant):
@@ -200,6 +298,9 @@ def test_unbound_capability_is_capability_missing(primary, primary_grant):
     err = assert_error(primary.post(CHAT, chat_body(unbound[0])), "capability_missing")
     cap = err.get("oml", {}).get("capability")
     assert cap == {"id": unbound[0], "type": "chat"}, f"§3.6: oml.capability must carry id and type, got {cap!r}"
+    if "host_link" in err["oml"]:
+        link = err["oml"]["host_link"]
+        assert isinstance(link, str) and link, f"§4.2: a host with no link leaves host_link out, got {link!r}"
 
 
 # --- streaming (§4.4) ---------------------------------------------------------
@@ -233,23 +334,17 @@ def _stream(client, body: dict, headers: dict | None = None) -> tuple[list[dict]
 
 
 def _check_chunks(chunks: list[dict], models: list[str]) -> None:
-    """§4.5 asks for OpenAI-shaped `chat.completion.chunk` events, and openapi.yaml
-    has no schema for them. The suite checks the fields every chunk carries in
-    that shape. It does not require OpenAI behaviour that 04 §4.4 and §4.5 don't
-    state, such as one `id` shared by all chunks of a completion."""
+    """§4.5: each event is a `ChatCompletionChunk` (openapi.yaml). The suite does
+    not require OpenAI behaviour that 04 §4.4 and §4.5 don't state, such as one
+    `id` shared by all chunks of a completion."""
     assert chunks, "no chat.completion.chunk events before [DONE]"
     finish = []
     for c in chunks:
-        assert c.get("object") == "chat.completion.chunk", f"unexpected event object {c.get('object')!r}"
-        assert isinstance(c.get("id"), str) and isinstance(c.get("created"), int)
-        assert c.get("model") in models, f"chunk model must be the model id that ran, one of {models}"
-        assert isinstance(c.get("choices"), list)
+        assert_valid_component("ChatCompletionChunk", c)
+        assert c["model"] in models, f"chunk model must be the model id that ran, one of {models}"
         for choice in c["choices"]:
-            assert choice.get("index") == 0
-            assert isinstance(choice.get("delta"), dict)
-            content = choice["delta"].get("content")
-            assert content is None or isinstance(content, str)
-            if choice.get("finish_reason") is not None:
+            assert choice["index"] == 0
+            if choice["finish_reason"] is not None:
                 finish.append(choice["finish_reason"])
     assert finish and finish[-1] in ("stop", "length", "tool_calls", "content_filter"), "no finish_reason was sent"
 
