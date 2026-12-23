@@ -9,7 +9,7 @@ from __future__ import annotations
 import pytest
 
 from oml_conformance import jcs
-from oml_conformance.client import OmlClient
+from oml_conformance.client import OmlClient, assert_error
 from oml_conformance.schemas import assert_valid_component, assert_valid_response
 from oml_conformance.transport import NoResponse
 
@@ -93,3 +93,19 @@ def test_unknown_app_gets_no_answer(transport, grant_fixture):
         stranger.get("/oml/v0/host")
     with pytest.raises(NoResponse):
         stranger.get("/oml/v0/grant")
+
+
+def test_unknown_path_is_unknown_endpoint(primary):
+    """§4.9: a path the host doesn't serve is unknown_endpoint, whatever the body
+    (the path and method are the first check)."""
+    r = primary.post("/oml/v0/oml-conformance-no-such-path", body=b"not json", headers={"Content-Type": "application/json"})
+    assert_error(r, "unknown_endpoint")
+
+
+def test_wrong_method_is_method_not_allowed(primary):
+    """§4.9: a path the host serves, with a method it doesn't accept there, is
+    method_not_allowed, with an Allow header."""
+    r = primary.call("PUT", "/oml/v0/host")
+    assert_error(r, "method_not_allowed")
+    allow = {m.strip().upper() for m in (r.header("allow") or "").split(",") if m.strip()}
+    assert "GET" in allow, f"§4.9: the Allow header must list GET for /oml/v0/host, got {r.header('allow')!r}"

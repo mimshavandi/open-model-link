@@ -56,6 +56,8 @@ MODEL_TYPES = {**{m: "chat" for m in CHAT_MODELS}, **{m: "embeddings" for m in E
 
 ERROR_STATUS = {
     "invalid_request": 400,
+    "unknown_endpoint": 404,
+    "method_not_allowed": 405,
     "unsupported_parameter": 400,
     "grant_revoked": 401,
     "outside_grant": 403,
@@ -102,9 +104,17 @@ def canonical_json(value: Any) -> str:
 
 
 class ApiError(Exception):
-    def __init__(self, etype: str, message: str, param: str | None = None, oml: dict | None = None):
+    def __init__(
+        self,
+        etype: str,
+        message: str,
+        param: str | None = None,
+        oml: dict | None = None,
+        headers: dict[str, str] | None = None,
+    ):
         super().__init__(message)
         self.etype, self.message, self.param, self.oml = etype, message, param, oml
+        self.headers = headers or {}
 
 
 class CloseSilently(Exception):
@@ -233,20 +243,24 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError("invalid_request", "Content-Length is not a non-negative number.")
         n = int(length)
         if n > MAX_REQUEST_BYTES:
-            # Drain a bounded amount, so the client can read the answer. Past
-            # MAX_DRAIN_BYTES the stub answers and closes without reading.
-            remaining = n if n <= MAX_DRAIN_BYTES else 0
-            while remaining > 0:
-                chunk = self.rfile.read(min(remaining, 65536))
-                if not chunk:
-                    break
-                remaining -= len(chunk)
+            self._discard_body()
             raise ApiError(
                 "payload_too_large",
                 "The request is larger than this host accepts.",
                 oml={"max_bytes": MAX_REQUEST_BYTES},
             )
         return self.rfile.read(n)
+
+    def _discard_body(self) -> None:
+        """Drain a bounded amount, so the client can read the answer. Past
+        MAX_DRAIN_BYTES the stub answers and closes without reading."""
+        length = self.headers.get("Content-Length") or ""
+        remaining = int(length) if length.isdigit() and int(length) <= MAX_DRAIN_BYTES else 0
+        while remaining > 0:
+            chunk = self.rfile.read(min(remaining, 65536))
+            if not chunk:
+                break
+            remaining -= len(chunk)
 
     def _json_body(self) -> dict[str, Any]:
         raw = self._read_body()
@@ -261,9 +275,11 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError("invalid_request", "The body must be a JSON object.")
         return body
 
-    def _send_json(self, status: int, obj: Any) -> None:
+    def _send_json(self, status: int, obj: Any, headers: dict[str, str] | None = None) -> None:
         data = json.dumps(obj).encode("utf-8")
         self.send_response(status)
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Connection", "close")
@@ -281,7 +297,7 @@ class Handler(BaseHTTPRequestHandler):
         err: dict[str, Any] = {"type": e.etype, "code": e.etype, "message": e.message, "param": e.param}
         if e.oml:
             err["oml"] = e.oml
-        self._send_json(ERROR_STATUS[e.etype], {"error": err})
+        self._send_json(ERROR_STATUS[e.etype], {"error": err}, e.headers)
 
     # --- test-mode controls -------------------------------------------------
 
@@ -327,8 +343,14 @@ class Handler(BaseHTTPRequestHandler):
         }
         handler = routes.get((method, path))
         if handler is None:
-            self._read_body()
-            raise ApiError("invalid_request", f"This stub does not serve {method} {path}.")
+            # spec/04-api.md §4.9: the path and the method are checked first.
+            self._discard_body()
+            allowed = sorted(m for m, p in routes if p == path)
+            if allowed:
+                raise ApiError(
+                    "method_not_allowed", f"{path} does not accept {method}.", headers={"Allow": ", ".join(allowed)}
+                )
+            raise ApiError("unknown_endpoint", f"This host does not serve {path}.")
         handler(grant)
 
     def _host(self, grant: Grant) -> None:
@@ -399,26 +421,32 @@ class Handler(BaseHTTPRequestHandler):
 
     # --- grant checks (spec/03-manifest.md §3.4) ------------------------------
 
-    def _resolve(self, grant: Grant, model: str, types: set[str]) -> tuple[str, str]:
-        """Return (capability id, model id) or raise outside_grant / capability_missing."""
+    def _resolve(self, grant: Grant, model: str, types: set[str]) -> tuple[str, str | None]:
+        """Return (capability id, model id or None if none is bound), or raise outside_grant."""
         cap = grant.manifest_caps.get(model)
         if cap is not None:
             info = {"capability": {"id": cap["id"], "type": cap["type"]}}
             if cap["type"] not in types or model not in grant.capabilities:
                 raise ApiError("outside_grant", "This app's grant does not cover that capability here.", "model", info)
             bound = grant.capabilities[model]
-            if not bound:
-                raise ApiError(
-                    "capability_missing",
-                    "Your computer has no model for this capability yet. Open the host on your computer to add one.",
-                    "model",
-                    {**info, "host_link": f"omlstub://models/add?capability={cap['type']}"},
-                )
-            return model, bound[0]
+            return model, bound[0] if bound else None
         for cid, models in grant.capabilities.items():
             if model in models and grant.manifest_caps[cid]["type"] in types:
                 return cid, model
         raise ApiError("outside_grant", "That model is not bound to this app for this capability.", "model")
+
+    @staticmethod
+    def _require_model(grant: Grant, cap_id: str, model: str | None) -> str:
+        """spec/03-manifest.md §3.6: a granted capability with no bound model."""
+        if model is None:
+            ctype = grant.manifest_caps[cap_id]["type"]
+            raise ApiError(
+                "capability_missing",
+                "Your computer has no model for this capability yet. Open the host on your computer to add one.",
+                "model",
+                {"capability": {"id": cap_id, "type": ctype}, "host_link": f"omlstub://models/add?capability={ctype}"},
+            )
+        return model
 
     def _max_wait(self) -> int | None:
         raw = self.headers.get("OML-Max-Wait")
@@ -452,7 +480,9 @@ class Handler(BaseHTTPRequestHandler):
             st.queue.setdefault(grant.app_id, []).append(item)
             return item
 
-    def _wait_in_queue(self, grant: Grant, item: dict[str, Any] | None, on_tick: Any = None) -> None:
+    def _wait_in_queue(
+        self, grant: Grant, item: dict[str, Any] | None, on_tick: Any = None, headers_sent: bool = False
+    ) -> None:
         if item is None:
             return
         st = self.state
@@ -464,9 +494,11 @@ class Handler(BaseHTTPRequestHandler):
                         on_tick(item)
                     st.cond.wait(0.5)
                 if grant.ended:
-                    # Revoked while waiting: the work is cancelled and the
-                    # exchange is closed (spec/01-pairing.md §1.6).
-                    raise CloseSilently()
+                    # Revoked while waiting (spec/01-pairing.md §1.6): answer
+                    # grant_revoked, or end the stream if it has begun.
+                    if headers_sent:
+                        raise CloseSilently()
+                    raise ApiError("grant_revoked", "This app's grant has ended. Pair again with a fresh offer.")
         finally:
             with st.cond:
                 items = st.queue.get(grant.app_id, [])
@@ -475,17 +507,41 @@ class Handler(BaseHTTPRequestHandler):
 
     # --- chat (spec/04-api.md §4.5) -------------------------------------------
 
-    def _check_chat(self, body: dict[str, Any], grant: Grant) -> None:
-        for key in body:
-            if key not in CHAT_SUPPORTED and key not in CHAT_IGNORED:
-                raise ApiError("unsupported_parameter", f"This host does not support '{key}'.", key)
-        if "stream_options" in body:
-            so = body["stream_options"]
-            if not isinstance(so, dict):
-                raise ApiError("invalid_request", "stream_options must be an object.", "stream_options")
-            for key in so:
-                if key != "include_usage":
-                    raise ApiError("unsupported_parameter", f"Unsupported stream option '{key}'.", f"stream_options.{key}")
+    # The checks run in the order of spec/04-api.md §4.9: invalid_request,
+    # outside_grant, capability_missing, unsupported_parameter, then the queue.
+
+    @staticmethod
+    def _chat_without_nulls(body: dict[str, Any]) -> dict[str, Any]:
+        """§4.1: a field whose value is null is treated as absent, at every level
+        of the objects the spec defines (not inside JSON the app passes as data)."""
+
+        def drop(obj: Any) -> Any:
+            return {k: v for k, v in obj.items() if v is not None} if isinstance(obj, dict) else obj
+
+        body = drop(body)
+        if isinstance(body.get("messages"), list):
+            messages = []
+            for m in body["messages"]:
+                m = drop(m)
+                if isinstance(m, dict) and isinstance(m.get("content"), list):
+                    m["content"] = [drop(part) for part in m["content"]]
+                messages.append(m)
+            body["messages"] = messages
+        for key in ("stream_options", "response_format"):
+            if key in body:
+                body[key] = drop(body[key])
+        if isinstance(body.get("tools"), list):
+            tools = []
+            for t in body["tools"]:
+                t = drop(t)
+                if isinstance(t, dict) and "function" in t:
+                    t["function"] = drop(t["function"])
+                tools.append(t)
+            body["tools"] = tools
+        return body
+
+    def _validate_chat(self, body: dict[str, Any]) -> None:
+        """invalid_request: the request can't be read."""
         if not isinstance(body.get("model"), str) or not body["model"]:
             raise ApiError("invalid_request", "model is required.", "model")
         messages = body.get("messages")
@@ -494,25 +550,17 @@ class Handler(BaseHTTPRequestHandler):
         for i, m in enumerate(messages):
             if not isinstance(m, dict) or m.get("role") not in ROLES:
                 raise ApiError("invalid_request", "Each message needs a valid role.", f"messages[{i}].role")
-            for key in m:
-                if key not in MESSAGE_FIELDS:
-                    raise ApiError("unsupported_parameter", f"Unsupported message field '{key}'.", f"messages[{i}].{key}")
             content = m.get("content")
             if isinstance(content, list):
                 for j, part in enumerate(content):
                     ptype = part.get("type") if isinstance(part, dict) else None
-                    if ptype == "image_url":
-                        raise ApiError(
-                            "unsupported_parameter",
-                            "This stub has no vision models.",
-                            f"messages[{i}].content[{j}]",
-                        )
-                    if ptype != "text" or not isinstance(part.get("text"), str):
-                        raise ApiError("invalid_request", "Unknown content part.", f"messages[{i}].content[{j}]")
+                    if ptype == "text" and isinstance(part.get("text"), str):
+                        continue
+                    if ptype == "image_url" and isinstance(part.get("image_url"), dict):
+                        continue
+                    raise ApiError("invalid_request", "Unknown content part.", f"messages[{i}].content[{j}]")
             elif content is not None and not isinstance(content, str):
                 raise ApiError("invalid_request", "content must be a string or an array.", f"messages[{i}].content")
-        if "n" in body and body["n"] != 1:
-            raise ApiError("unsupported_parameter", "Only n = 1 is supported.", "n")
         for key in ("max_completion_tokens", "max_tokens", "seed"):
             if key in body and (not isinstance(body[key], int) or isinstance(body[key], bool)):
                 raise ApiError("invalid_request", f"{key} must be an integer.", key)
@@ -523,14 +571,61 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError("invalid_request", "stream must be true or false.", "stream")
         if "stop" in body and not isinstance(body["stop"], (str, list)):
             raise ApiError("invalid_request", "stop must be a string or an array.", "stop")
+        for key in ("stream_options", "response_format"):
+            if key in body and not isinstance(body[key], dict):
+                raise ApiError("invalid_request", f"{key} must be an object.", key)
+        rf = body.get("response_format")
+        if rf is not None and rf.get("type") not in ("text", "json_object", "json_schema"):
+            raise ApiError("invalid_request", "Unknown response_format type.", "response_format.type")
+        tools = body.get("tools")
+        if tools is not None and not (isinstance(tools, list) and all(isinstance(t, dict) for t in tools)):
+            raise ApiError("invalid_request", "tools must be an array of objects.", "tools")
 
     def _chat_constraint(self, body: dict[str, Any], grant: Grant, cap_id: str) -> None:
+        """outside_grant: grant constraints (§4.5)."""
         constraints = grant.manifest_caps[cap_id].get("constraints", {})
         rf = body.get("response_format")
-        if isinstance(rf, dict) and rf.get("type") in ("json_object", "json_schema") and not constraints.get("json_output"):
+        if rf is not None and rf.get("type") in ("json_object", "json_schema") and not constraints.get("json_output"):
             raise ApiError("outside_grant", "JSON output needs the json_output constraint.", "response_format")
-        if body.get("tools") and not constraints.get("tool_calls"):
-            raise ApiError("outside_grant", "Tools need the tool_calls constraint.", "tools")
+        for key in ("tools", "tool_choice", "parallel_tool_calls"):
+            if key in body and not constraints.get("tool_calls"):
+                raise ApiError("outside_grant", "Tools need the tool_calls constraint.", key)
+
+    @staticmethod
+    def _unknown(obj: dict[str, Any], known: set[str], path: str) -> None:
+        for key in obj:
+            if key not in known:
+                raise ApiError("unsupported_parameter", f"This host does not support '{path}{key}'.", f"{path}{key}")
+
+    def _unsupported_chat(self, body: dict[str, Any]) -> None:
+        """unsupported_parameter: fields this host doesn't support, at every level (§4.1)."""
+        self._unknown(body, CHAT_SUPPORTED | CHAT_IGNORED, "")
+        if "stream_options" in body:
+            self._unknown(body["stream_options"], {"include_usage"}, "stream_options.")
+        for i, m in enumerate(body["messages"]):
+            self._unknown(m, MESSAGE_FIELDS, f"messages[{i}].")
+            if isinstance(m.get("content"), list):
+                for j, part in enumerate(m["content"]):
+                    if part["type"] == "image_url":
+                        raise ApiError(
+                            "unsupported_parameter", "This stub has no vision models.", f"messages[{i}].content[{j}]"
+                        )
+                    self._unknown(part, {"type", "text"}, f"messages[{i}].content[{j}].")
+        rf = body.get("response_format")
+        if rf is not None:
+            self._unknown(rf, {"type", "json_schema"}, "response_format.")
+            if isinstance(rf.get("json_schema"), dict):
+                # Its `schema` is the app's data and is not checked (§4.1).
+                self._unknown(rf["json_schema"], {"name", "description", "schema", "strict"}, "response_format.json_schema.")
+        for i, t in enumerate(body.get("tools", [])):
+            self._unknown(t, {"type", "function"}, f"tools[{i}].")
+            if t.get("type") != "function":
+                raise ApiError("unsupported_parameter", "Only function tools are supported.", f"tools[{i}].type")
+            if isinstance(t.get("function"), dict):
+                # Its `parameters` is the app's data and is not checked (§4.1).
+                self._unknown(t["function"], {"name", "description", "parameters", "strict"}, f"tools[{i}].function.")
+        if "n" in body and body["n"] != 1:
+            raise ApiError("unsupported_parameter", "Only n = 1 is supported.", "n")
 
     @staticmethod
     def _text_of(content: Any) -> str:
@@ -558,11 +653,13 @@ class Handler(BaseHTTPRequestHandler):
         return words, finish, usage
 
     def _chat(self, grant: Grant) -> None:
-        body = self._json_body()
-        self._check_chat(body, grant)
+        body = self._chat_without_nulls(self._json_body())
+        self._validate_chat(body)
         max_wait = self._max_wait()
         cap_id, model = self._resolve(grant, body["model"], {"chat", "vision"})
         self._chat_constraint(body, grant, cap_id)
+        model = self._require_model(grant, cap_id, model)
+        self._unsupported_chat(body)
         item = self._enter_queue(grant, max_wait)
         words, finish, usage = self._echo(body)
         created = int(time.time())
@@ -595,9 +692,9 @@ class Handler(BaseHTTPRequestHandler):
                 fields = {"position": it["position"], "estimated_wait_ms": it["estimated_wait_ms"]}
                 self._write_chunk(f": oml-queue {json.dumps(fields)}\n\n".encode())
 
-            self._wait_in_queue(grant, item, tick)
+            self._wait_in_queue(grant, item, tick, headers_sent=True)
         else:
-            self._wait_in_queue(grant, item)
+            self._wait_in_queue(grant, item, headers_sent=True)
         base = {"id": cid, "object": "chat.completion.chunk", "created": created, "model": model}
         self._event({**base, "choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": None}]})
         for i, w in enumerate(words):
@@ -620,28 +717,29 @@ class Handler(BaseHTTPRequestHandler):
     # --- embeddings (spec/04-api.md §4.6) -------------------------------------
 
     def _embeddings(self, grant: Grant) -> None:
-        body = self._json_body()
-        for key in body:
-            if key not in EMBED_FIELDS:
-                raise ApiError("unsupported_parameter", f"This host does not support '{key}'.", key)
+        body = {k: v for k, v in self._json_body().items() if v is not None}
+        # In the order of spec/04-api.md §4.9, as for chat.
         if not isinstance(body.get("model"), str):
             raise ApiError("invalid_request", "model is required.", "model")
         inp = body.get("input")
+        token_arrays = isinstance(inp, list) and inp and all(isinstance(x, (int, list)) for x in inp)
         if isinstance(inp, str):
             inputs = [inp]
         elif isinstance(inp, list) and inp and all(isinstance(x, str) for x in inp):
             inputs = inp
-        elif isinstance(inp, list) and inp and all(isinstance(x, (int, list)) for x in inp):
-            raise ApiError("unsupported_parameter", "Token-array input is not supported.", "input")
-        else:
+        elif not token_arrays:
             raise ApiError("invalid_request", "input must be a string or an array of strings.", "input")
         fmt = body.get("encoding_format", "float")
         if fmt not in ("float", "base64"):
             raise ApiError("invalid_request", "encoding_format must be float or base64.", "encoding_format")
+        max_wait = self._max_wait()
+        cap_id, model = self._resolve(grant, body["model"], {"embeddings"})
+        model = self._require_model(grant, cap_id, model)
+        self._unknown(body, EMBED_FIELDS, "")
+        if token_arrays:
+            raise ApiError("unsupported_parameter", "Token-array input is not supported.", "input")
         if "dimensions" in body and body["dimensions"] != EMBED_DIM:
             raise ApiError("unsupported_parameter", f"This model only has {EMBED_DIM} dimensions.", "dimensions")
-        max_wait = self._max_wait()
-        _, model = self._resolve(grant, body["model"], {"embeddings"})
         item = self._enter_queue(grant, max_wait)
         self._wait_in_queue(grant, item)
         data = []
