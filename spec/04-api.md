@@ -8,6 +8,9 @@
 - Bodies are JSON (`application/json`, UTF-8) unless stated. Audio uploads use `multipart/form-data`, like the OpenAI audio API.
 - Paths under `/v1/` follow the OpenAI API's shape, so developers can reuse what they know. Paths under `/oml/v0/` are OML's own.
 - **No silent ignoring.** A host MUST answer `unsupported_parameter` for a request field it does not support, rather than ignore it, except fields this document lists as "ignored". (A v0.1 placeholder; how optional fields are negotiated is open, [08-open-questions.md, Q4](08-open-questions.md#q4-versioning-and-capability-negotiation).)
+  - This applies at every level of the objects this document defines, for example the items of `messages`, their content parts, `stream_options`, `response_format` and the items of `tools`. `param` gives the field's path, for example `messages[2].audio`.
+  - It does not apply inside JSON the app passes as data: the JSON Schemas in `tools[].function.parameters` and `response_format.json_schema`, and `metadata`.
+  - A field whose value is `null` is treated as absent, so that an app can send back a message as an OpenAI-compatible client keeps it (for example with `"refusal": null`).
 - Every request is checked against the grant ([03-manifest.md §3.4](03-manifest.md#34-the-manifest-bounds-the-grant)) and passes through the host's queue ([05-jobs-and-queue.md](05-jobs-and-queue.md)).
 
 | Method and path | Capability | Section |
@@ -100,6 +103,8 @@ For streamed audio (`POST /v1/audio/speech` with `"stream": true`), the body is 
 | Anything else (for example `logprobs`, `audio`, `modalities`, `web_search_options`) | `unsupported_parameter`. |
 
 The response is an OpenAI-shaped `chat.completion` (or `chat.completion.chunk` events when streaming), with `usage` counts. `model` in the response is the model id that actually ran.
+
+When streaming, each `data:` line is one `chat.completion.chunk` (`ChatCompletionChunk` in the OpenAPI file): `id` and `created` are the same in every chunk of a response, and each choice has a `delta` with the new part of the message and a `finish_reason` that stays `null` until its last chunk. With `stream_options.include_usage`, the last chunk before `data: [DONE]` has an empty `choices` and the `usage` counts; other chunks have `"usage": null`.
 
 Remote image URLs (`http:` or `https:`) are refused with `unsupported_parameter`: the host does not fetch content from the internet for an app.
 

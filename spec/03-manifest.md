@@ -8,7 +8,7 @@ The manifest is a JSON document in which the app declares **what it needs**: the
 
 The JSON Schema is [schemas/manifest.schema.json](../schemas/manifest.schema.json). A host MUST also reject, with `manifest_invalid`, a manifest that:
 
-- does not validate against the schema, or is not I-JSON;
+- does not validate against the schema, or is not I-JSON. Validating means checking the schema's assertions; `format` is an annotation in JSON Schema 2020-12 and is not checked. What a value must look like is given by assertions instead: `app.url` by its `pattern`, an `https://` URL with a host name, an optional port, and no user name or spaces;
 - uses the same capability `id` twice;
 - has a `long-render` whose `for` names an id that is not in the manifest, or names another `long-render`;
 - marks as `required` a capability of a type the host does not know (§3.2).

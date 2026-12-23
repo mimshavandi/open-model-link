@@ -204,7 +204,9 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ChatCompletion' }
             text/event-stream:
-              schema: { type: string }
+              schema:
+                type: string
+                description: 'Server-sent events. Each data line is a ChatCompletionChunk, and the stream ends with "data: [DONE]" (spec/04-api.md §4.4, §4.5).'
         default: { $ref: '#/components/responses/Error' }
   /v1/embeddings:
     post:
@@ -736,6 +738,7 @@ components:
                     properties:
                       type: { const: text }
                       text: { type: string }
+                    additionalProperties: { type: 'null' }
                   - type: object
                     required: [type, image_url]
                     properties:
@@ -745,9 +748,12 @@ components:
                         required: [url]
                         properties:
                           url: { type: string, pattern: '^data:' }
+                        additionalProperties: { type: 'null' }
+                    additionalProperties: { type: 'null' }
         name: { type: string }
         tool_calls: { type: array, items: { type: object } }
         tool_call_id: { type: string }
+      additionalProperties: { type: 'null' }
     ChatCompletionRequest:
       type: object
       required: [model, messages]
@@ -762,6 +768,7 @@ components:
           type: object
           properties:
             include_usage: { type: boolean }
+          additionalProperties: { type: 'null' }
         max_completion_tokens: { type: integer, minimum: 1 }
         max_tokens: { type: integer, minimum: 1 }
         temperature: { type: number, minimum: 0, maximum: 2 }
@@ -794,7 +801,7 @@ components:
         user: { type: string, description: Ignored. }
         metadata: { type: object, description: Ignored. }
         store: { type: boolean, description: Ignored; the host never stores a request because of it. }
-      additionalProperties: false
+      additionalProperties: { type: 'null' }
     ChatCompletion:
       type: object
       required: [id, object, created, model, choices]
@@ -813,6 +820,33 @@ components:
               message: { $ref: '#/components/schemas/ChatMessage' }
               finish_reason: { enum: [stop, length, tool_calls, content_filter] }
         usage: { $ref: '#/components/schemas/Usage' }
+    ChatCompletionChunk:
+      type: object
+      description: One data line of a streamed chat completion (spec/04-api.md §4.5).
+      required: [id, object, created, model, choices]
+      properties:
+        id: { type: string }
+        object: { const: chat.completion.chunk }
+        created: { type: integer }
+        model: { type: string }
+        choices:
+          type: array
+          items:
+            type: object
+            required: [index, delta, finish_reason]
+            properties:
+              index: { type: integer }
+              delta:
+                type: object
+                properties:
+                  role: { enum: [assistant] }
+                  content: { type: [string, 'null'] }
+                  tool_calls: { type: array, items: { type: object } }
+              finish_reason: { enum: [stop, length, tool_calls, content_filter, null] }
+        usage:
+          oneOf:
+            - { $ref: '#/components/schemas/Usage' }
+            - { type: 'null' }
     Usage:
       type: object
       properties:

@@ -86,5 +86,13 @@
   "integer-too-large.json": {
     "rule": "i-json",
     "why": "integers beyond 2^53-1 are not I-JSON"
+  },
+  "url-no-host.json": {
+    "rule": "schema",
+    "why": "app.url must have a host name"
+  },
+  "url-with-user-name.json": {
+    "rule": "schema",
+    "why": "app.url must not carry a user name"
   }
 }

@@ -15,4 +15,8 @@ First public draft:
 - JSON Schema for the manifest and an OpenAPI 3.1 description of the API.
 - a first conformance test suite (`conformance/`): static manifest and schema checks, and part of the Core and Chat profiles against a host in test mode, over a loopback test binding that is not part of the protocol.
 
+Proposed clarifications before release:
+
+- validation: "no silent ignoring" applies inside the request objects the spec defines, not inside app-supplied JSON Schemas or `metadata`, and a `null` field counts as absent (04 §4.1); the OpenAPI file describes streamed chunks (`ChatCompletionChunk`, 04 §4.5); `format` is not checked, and `app.url` has a stricter `pattern` (03 §3.1).
+
 Editorial changes before release: the README and overview define OML as a protocol that connects phones and other devices to inference engines over Wi-Fi or the internet; examples use chat and embeddings; open question Q3 is grouped as capability-specific (audio profile), keeping its number.
