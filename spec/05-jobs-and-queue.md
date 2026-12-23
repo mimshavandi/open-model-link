@@ -40,7 +40,7 @@ A **job** is work too long to hold one request open for: a full audiobook chapte
 - `capability` is the capability whose work runs (it must be in the `for` list of a granted `long-render`, or be `music`). `model` follows [04-api.md §4.2](04-api.md#42-models-and-capabilities).
 - `kind` is `speech`, `transcription`, `chat`, `image` or `music`. Each segment's `input` takes the same fields as the matching single request ([04-api.md](04-api.md)), without `model` and `stream`.
 - `key` is the app's own id for the segment, unique in the job: 1 to 128 characters from `A-Z a-z 0-9 . _ -`, so it can be used in a URL path as is. It lets the app match results to its own source, and re-render one part by sending a new job with only the changed segments.
-- `options.background: true` asks the host to run the job while no app is connected, if the grant's `long-render` allows `background`.
+- `options.background: true` asks the host to run the job while no app is connected, if the grant's `long-render` allows `background`. It doesn't let a job start sooner than the grant's `long_jobs_window` allows: where the person chooses for each job (`ask`, §5.4), a background job waits for their answer like any other.
 - The host answers `202 Accepted` with the job (§5.2.2). A host MUST check the whole job against the grant and limits before accepting it, and MUST reject it at once rather than fail it later for a reason it could already see.
 
 ### 5.2.2 Job and segment states
@@ -63,7 +63,7 @@ A **job** is work too long to hold one request open for: a full audiobook chapte
 |---|---|
 | `queued` | Accepted, not started. |
 | `running` | At least one segment is being worked on. |
-| `paused` | Not running for a stated `paused_reason`: `on_battery`, `user`, `scheduled` (waiting for the idle or night window the user set), `host_busy`, `host_offline_resumed` (it was interrupted and is waiting to resume). |
+| `paused` | Not running for a stated `paused_reason`: `on_battery`, `user`, `scheduled` (waiting for the idle or night window the user set), `awaiting_approval` (waiting for the person on the host to choose when it runs, §5.4 `ask`), `host_busy`, `host_offline_resumed` (it was interrupted and is waiting to resume). |
 | `completed` | Every segment is `done`. |
 | `failed` | It stopped; `error` says why. Segments already `done` keep their results. |
 | `cancelled` | Cancelled by the app or by the user on the host (`cancelled_by`). Done segments keep their results until deleted. |
@@ -117,7 +117,9 @@ The user sets limits per app at pairing and can change them later. A host MUST e
 | `max_concurrent_requests` | Short requests in flight at once. |
 | `max_queued_jobs` | Jobs queued or running at once. |
 | `max_job_segments`, `max_job_hours` | Size of one job. |
-| `long_jobs_window` | When long jobs may run: `any_time`, `idle_only`, or a daily time window in the host's local time. |
+| `long_jobs_window` | When long jobs may run: `any_time`, `idle_only`, a daily time window in the host's local time, a list of `idle_only` and time windows (any of them), or `ask`. |
 | `run_on_battery` | Whether this app's long jobs run on battery power (default `false`). |
+
+**Asking for each job.** With `long_jobs_window` `ask`, the host accepts a job (`202`, after the checks in §5.2.1) and then asks the person on the host when it may run: now, in a window, or when the computer is idle. Until they answer, the job is `paused` with `paused_reason` `awaiting_approval`; once they choose a later time it is `scheduled`. If they refuse, the job ends `cancelled`, with `cancelled_by` `user`. An app SHOULD tell its user that the job is waiting for approval on the host, not that it is paused. How long a host lets a job wait for an answer is up to the host; it MAY cancel it in the same way.
 
 The grant (`GET /oml/v0/grant`) shows the current values. Exceeding a limit gives `rate_limited` or `queue_full` with `retry_after_ms` where known.

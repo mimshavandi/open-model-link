@@ -22,5 +22,6 @@ Proposed clarifications before release:
 - validation: "no silent ignoring" applies inside the request objects the spec defines, not inside app-supplied JSON Schemas or `metadata`, and a `null` field counts as absent (04 §4.1); the OpenAPI file describes streamed chunks (`ChatCompletionChunk`, 04 §4.5); `format` is not checked, and `app.url` has a stricter `pattern` (03 §3.1).
 - a revoked or ended grant: requests waiting or running when it ends are answered `grant_revoked`, and the host answers `grant_revoked` for at least 24 hours (at most 30 days) after the grant ends (01 §1.6, 02 §2.6).
 - what a host reports: `basis` is `null` exactly when the estimate is (05 §5.2.2); `busy` for a host without an estimate, `host_link` left out when the host has none, and what each `fit.rating` means, including `unknown` (04 §4.2).
+- asking for each long job: `long_jobs_window` gains `ask` and a list of idle and time windows, `paused_reason` gains `awaiting_approval`, and `options.background` doesn't start a job before the person answers (05 §5.2.1, §5.2.2, §5.4).
 
 Editorial changes before release: the README and overview define OML as a protocol that connects phones and other devices to inference engines over Wi-Fi or the internet; examples use chat and embeddings; open question Q3 is grouped as capability-specific (audio profile), keeping its number.
