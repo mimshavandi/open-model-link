@@ -20,7 +20,7 @@ from oml_conformance.testing import Background, chat_body, wait_for_queue_item
 pytestmark = pytest.mark.profile("chat")
 
 CHAT = "/v1/chat/completions"
-AT_ONCE_SECONDS = 2.0  # the suite's reading of "at once"; see README, spec questions
+AT_ONCE_SECONDS = 2.0  # the bound a conformance run uses for "at once" (07 §7.3)
 
 
 def test_queue_busy_at_once(primary, chat_cap, held_queue):
@@ -35,10 +35,17 @@ def test_queue_busy_at_once(primary, chat_cap, held_queue):
     assert "estimated_wait_ms" in oml, "§5.1: queue_busy carries the estimate"
 
 
-def test_queue_busy_without_estimate():
-    pytest.skip(
-        "spec question: §5.1 says what to do when the estimate exceeds OML-Max-Wait, "
-        "but not when the host has no estimate at all; see README"
+def test_queue_busy_without_estimate(primary, chat_cap, held_queue):
+    """§5.1 and §7.2.5: if the work would not start at once and the host has no
+    estimate, it answers queue_busy at once, with estimated_wait_ms null."""
+    held_queue(None)
+    r = primary.post(CHAT, chat_body(chat_cap), headers={"OML-Max-Wait": "1000"}, timeout=AT_ONCE_SECONDS + 5)
+    err = assert_error(r, "queue_busy")
+    assert r.elapsed < AT_ONCE_SECONDS, f"queue_busy took {r.elapsed:.2f} s; it must come at once"
+    oml = err.get("oml", {})
+    assert isinstance(oml.get("position"), int), "§5.1: queue_busy carries the position"
+    assert "estimated_wait_ms" in oml and oml["estimated_wait_ms"] is None, (
+        f"§5.1: with no estimate, estimated_wait_ms is null, got {oml.get('estimated_wait_ms', 'missing')!r}"
     )
 
 

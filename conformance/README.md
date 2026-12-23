@@ -212,10 +212,11 @@ Profiles and requirements from [spec/07-conformance.md](../spec/07-conformance.m
 | Chat completion by capability id and by model id; supported and ignored fields accepted; all roles | Chat | 04 §4.2, §4.5 | Covered |
 | `unsupported_parameter` for unknown fields and for fields named as unsupported, at every level, with `param` as the path; `null` counts as absent; the app's JSON Schemas aren't checked; `n` other than 1 | Chat | 04 §4.1, §4.5, 07 §7.2.4 | Covered; fields inside `tools` need a capability with `tool_calls` |
 | Remote image URLs refused | Chat | 04 §4.5 | Covered if the fixture has a vision capability |
+| An image part to a capability that is not `vision` is `outside_grant` with `oml.capability` | Chat | 04 §4.5 | Covered |
 | `outside_grant`: refused capability (with `oml.capability`), model bound to another app, an unknown model, capability not in the manifest (an embeddings model of the host, asked for by `other`, whose manifest has no embeddings), JSON output or tools without their constraint | Chat | 03 §3.4, 04 §4.5 | Covered; the manifest case needs an embeddings model in `primary`, the constraint cases a bound chat capability without the constraint |
 | `capability_missing` with the capability id and type; `host_link` left out rather than empty | Chat | 03 §3.6, 04 §4.2 | Covered |
 | Streaming: `text/event-stream`, `data:` events matching `ChatCompletionChunk`, ends with `data: [DONE]`; `include_usage` | Chat | 04 §4.4, §4.5 | Covered |
-| `queue_busy` at once when the estimate exceeds `OML-Max-Wait` | Chat | 05 §5.1, 07 §7.2.5 | Covered if the host offers `queue-hold` |
+| When the request sent `OML-Max-Wait`: `queue_busy` at once when the estimate exceeds it, or with `estimated_wait_ms` `null` when there is no estimate | Chat | 05 §5.1, 07 §7.2.5 | Covered if the host offers `queue-hold`, within the 2 s bound of 07 §7.3 |
 | `null` estimate, and `null` `basis`, when the host has none | Chat | 05 §5.2.2, §5.3, 07 §7.2.6 | Covered if the host offers `queue-hold` |
 | Queue shows only this app's work | Chat | 05 §5.3 | Covered if the host offers `queue-hold` |
 | Queue events as SSE comments, if sent | Chat | 04 §4.4 | Covered if the host offers `queue-hold` and sends them (a MAY) |
@@ -226,7 +227,7 @@ Profiles and requirements from [spec/07-conformance.md](../spec/07-conformance.m
 | Events: names, a segment event per finished segment, a last `state` event; closing the stream doesn't cancel | Jobs | 05 §5.2.3 | Covered with `job-hold`; the data isn't checked (open-model-link#43) |
 | Cancel by the app: done segments keep results, queued ones are skipped | Jobs | 05 §5.2.3 | Covered with `job-hold` |
 | The user's pause, resume and cancel on the host | Jobs | 05 §5.2.3 | Covered with `job-hold` and `job-user` |
-| Asking for each job: `awaiting_approval` until answered, even in the background; now runs it, later makes it `scheduled`, refuse cancels it by the user; the answer shows as a `state` event; never `awaiting_approval` without `ask` | Jobs | 05 §5.4 | Covered with the `jobs-ask` role; the answers need `job-approval`. Whether `estimate.start_ms` shows the chosen time is open (open-model-link#41) |
+| Asking for each job: `awaiting_approval` until answered, even in the background; now runs it, later makes it `scheduled`, refuse cancels it by the user; the answer shows as a `state` event; never `awaiting_approval` without `ask` | Jobs | 05 §5.4 | Covered with the `jobs-ask` role; the answers need `job-approval`. For a later time, `estimate.start_ms` is checked to be a positive number |
 | Saved segments: after a restart, a job resumes without rendering done segments again, or is `failed` with `host_restarted`; done segments keep their results | Jobs | 05 §5.2.2 | Covered with `job-hold` and `restart` |
 | Results are chat completions; none before `done` (error open, open-model-link#45); retention of at least 24 hours stated; delete | Jobs | 05 §5.2.4 | Covered with the `jobs` role |
 | The rest of Jobs (`max_job_hours`, windows, battery and system states), Audio and Media | Jobs, Audio, Media | 04 §4.7–4.8, 05 | Skeletons, skipped: not yet covered |
@@ -251,11 +252,7 @@ Each item below is also listed as a skipped test in `tests/test_not_covered.py`.
 
 ## Spec questions found
 
-Where the spec text does not say what a host must do, the suite does not guess. It skips the check, or checks only what the text says. These questions came up while writing it:
-
-1. **`OML-Max-Wait` with no estimate.** 05 §5.1 says a host MUST answer `queue_busy` if it estimates a longer wait than `OML-Max-Wait`. It does not say what to do when the host has no estimate. Hold the request, or answer `queue_busy` with `estimated_wait_ms: null`? The test is skipped.
-2. **"At once" is not defined** (05 §5.1, 01 §1.6). The suite reads it as "within 2 seconds" for `queue_busy`, and allows 5 seconds for a queued request to be answered after its grant ends.
-3. **An image part sent to a capability that is not `vision`.** 04 §4.5 says image parts need the `vision` capability, but not which error a host answers for a `chat` capability: `outside_grant` (the capability) or `unsupported_parameter` (the part). Not tested.
+Where the spec text does not say what a host must do, the suite does not guess. It skips the check, or checks only what the text says. Questions found this way are filed as issues, and the suite follows the spec text until they are settled. None is open now.
 
 ## Layout
 

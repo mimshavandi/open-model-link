@@ -77,3 +77,14 @@ def test_unsupported_parameter_before_queue_busy(primary, chat_cap, held_queue):
     held_queue(60000)
     r = primary.post(CHAT, chat_body(chat_cap, **UNKNOWN), headers={"OML-Max-Wait": "1000"}, timeout=10)
     assert_error(r, "unsupported_parameter")
+
+
+def test_image_part_outside_grant_before_unsupported_parameter(primary, chat_cap):
+    """An image part to a chat capability (outside_grant, §4.5) with an unknown field."""
+    messages = [
+        {
+            "role": "user",
+            "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}],
+        }
+    ]
+    assert_error(primary.post(CHAT, {"model": chat_cap, "messages": messages, **UNKNOWN}), "outside_grant")
