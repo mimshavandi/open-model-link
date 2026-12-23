@@ -147,6 +147,7 @@ Two states can't be reached through the protocol: a busy queue, and the user rev
 | `DELETE /oml-test/v0/job-hold` | `204`. Release: segments run as usual. |
 | `POST /oml-test/v0/job-user` with `{"job_id": "…", "action": "pause"}` (`resume`, `cancel`) | `204`. Act as the user pausing, resuming or cancelling the job on the host (05 §5.2.3). `404` if the job can't take that action. Listed as `job-user`. |
 | `POST /oml-test/v0/job-approval` with `{"job_id": "…", "choice": "now"}` (`later`, with `start_in_ms`; `refuse`) | `204`. Act as the person on the host answering an `ask` (05 §5.4). `404` if the job isn't waiting for approval. Listed as `job-approval`. |
+| `POST /oml-test/v0/restart` | `204` once the host accepts requests again. Restart its job runner as after a crash, keeping what it would keep across a real restart (05 §5.2.2). Listed as `restart`. |
 
 Revocation is tested in two ways: `revoke-self` ends its own grant with `DELETE /oml/v0/grant`, which is part of the protocol and needs no control; `revoke-user` is revoked through the `revoke` control.
 
@@ -226,8 +227,9 @@ Profiles and requirements from [spec/07-conformance.md](../spec/07-conformance.m
 | Cancel by the app: done segments keep results, queued ones are skipped | Jobs | 05 §5.2.3 | Covered with `job-hold` |
 | The user's pause, resume and cancel on the host | Jobs | 05 §5.2.3 | Covered with `job-hold` and `job-user` |
 | Asking for each job: `awaiting_approval` until answered, even in the background; now runs it, later makes it `scheduled`, refuse cancels it by the user; the answer shows as a `state` event; never `awaiting_approval` without `ask` | Jobs | 05 §5.4 | Covered with the `jobs-ask` role; the answers need `job-approval`. Whether `estimate.start_ms` shows the chosen time is open (open-model-link#41) |
+| Saved segments: after a restart, a job resumes without rendering done segments again, or is `failed` with `host_restarted`; done segments keep their results | Jobs | 05 §5.2.2 | Covered with `job-hold` and `restart` |
 | Results are chat completions; none before `done` (error open, open-model-link#45); retention of at least 24 hours stated; delete | Jobs | 05 §5.2.4 | Covered with the `jobs` role |
-| The rest of Jobs (restart, `max_job_hours`), Audio and Media | Jobs, Audio, Media | 04 §4.7–4.8, 05 | Skeletons, skipped: not yet covered |
+| The rest of Jobs (`max_job_hours`, windows, battery and system states), Audio and Media | Jobs, Audio, Media | 04 §4.7–4.8, 05 | Skeletons, skipped: not yet covered |
 
 ### Not covered (self-declared)
 

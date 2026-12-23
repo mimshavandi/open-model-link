@@ -318,7 +318,7 @@ class Handler(BaseHTTPRequestHandler):
     def _admin(self, method: str, path: str) -> None:
         st = self.state
         if method == "GET" and path == "/oml-test/v0/controls":
-            self._send_json(200, {"controls": ["queue-hold", "revoke", "job-hold", "job-user", "job-approval"]})
+            self._send_json(200, {"controls": ["queue-hold", "revoke", "job-hold", "job-user", "job-approval", "restart"]})
         elif method == "POST" and path == "/oml-test/v0/queue-hold":
             body = self._json_body()
             with st.cond:
@@ -368,6 +368,25 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_empty(204)
             else:
                 self._send_json(404, {"error": "no such job in a state that allows this"})
+        elif method == "POST" and path == "/oml-test/v0/restart":
+            # As after a crash. The stub keeps no jobs across a real restart, so it
+            # marks every unfinished job failed with host_restarted (05 §5.2.2).
+            # Done segments keep their results.
+            self._read_body()
+            with st.cond:
+                st.job_hold = False
+                for job in st.jobs.values():
+                    if job["state"] not in ("completed", "failed", "cancelled"):
+                        job["error"] = {
+                            "type": "internal",
+                            "code": "internal",
+                            "message": "The host restarted and couldn't keep this job.",
+                            "param": None,
+                            "oml": {"reason": "host_restarted"},
+                        }
+                        self._end_job(job, "failed", None)
+                st.cond.notify_all()
+            self._send_empty(204)
         elif method == "POST" and path == "/oml-test/v0/revoke":
             body = self._json_body()
             if st.end_grant(str(body.get("app_id"))):
@@ -956,6 +975,8 @@ class Handler(BaseHTTPRequestHandler):
         }
         if job["title"] is not None:
             out["title"] = job["title"]
+        if job.get("error") is not None:
+            out["error"] = job["error"]
         return out
 
     @staticmethod
