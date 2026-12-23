@@ -93,9 +93,9 @@ For streamed audio (`POST /v1/audio/speech` with `"stream": true`), the body is 
 | `stream`, `stream_options.include_usage` | Supported. |
 | `max_completion_tokens` (and the older `max_tokens`) | Supported. |
 | `temperature`, `top_p`, `stop`, `seed`, `presence_penalty`, `frequency_penalty` | Supported; a host MAY answer `unsupported_parameter` for `presence_penalty` and `frequency_penalty` if its runtime lacks them. |
-| `response_format` | `text`, `json_object`, `json_schema`; JSON formats need the `json_output` constraint in the grant. |
-| `tools`, `tool_choice`, `parallel_tool_calls` | Function tools only, and only if the grant's capability has `tool_calls`. The **app** runs its tools; the host never runs them. |
-| `n` | Only `1`. |
+| `response_format` | `text`, `json_object`, `json_schema`; JSON formats need the `json_output` constraint in the grant, and without it are `outside_grant` (`param` is `response_format`). |
+| `tools`, `tool_choice`, `parallel_tool_calls` | Function tools only, and only if the grant's capability has `tool_calls`; without it they are `outside_grant` (`param` names the field). The **app** runs its tools; the host never runs them. |
+| `n` | Only `1`; another value is `unsupported_parameter` (`param` is `n`). |
 | `user`, `metadata`, `store` | Ignored. A host MUST NOT store a request because `store` is `true`. |
 | Anything else (for example `logprobs`, `audio`, `modalities`, `web_search_options`) | `unsupported_parameter`. |
 
@@ -148,6 +148,8 @@ Errors use the OpenAI error shape, with OML details in `oml`:
 | `type` | HTTP | Meaning | `oml` details |
 |---|---|---|---|
 | `invalid_request` | 400 | Malformed request. | |
+| `unknown_endpoint` | 404 | A path this host doesn't serve, including an endpoint of a profile it doesn't implement ([07-conformance.md](07-conformance.md)). | |
+| `method_not_allowed` | 405 | A path this host serves, with a method it doesn't accept there. The response carries an `Allow` header. | |
 | `manifest_invalid` | 400 | The manifest breaks the schema or the rules in [03-manifest.md §3.1](03-manifest.md#31-what-the-manifest-is). | `param` points at the problem |
 | `unsupported_parameter` | 400 | A field this host does not support. | `param` names it. |
 | `pairing_failed` | 401 | Wrong proof, or an expired or cancelled offer. (A refusal or timeout after the proof is accepted is a pairing state, not an error: [01-pairing.md §1.3](01-pairing.md#13-the-pairing-exchange), step 7.) | |
@@ -164,5 +166,7 @@ Errors use the OpenAI error shape, with OML details in `oml`:
 | `job_not_found` | 404 | No such job for this grant. | |
 | `cancelled` | 499 | The work was cancelled, by the app or by the user on the host. 499 is not a registered HTTP status; it is used here only for this case. | `cancelled_by` (`app` or `user`) |
 | `internal` | 500 | The host failed. | |
+
+A path the host serves for a capability the grant doesn't include (for example `/v1/audio/speech` on a host with the Audio profile, for an app granted only `chat`) is `outside_grant`, not `unknown_endpoint`. A host never answers `501`: an endpoint it hasn't implemented is one it doesn't serve.
 
 `Retry-After` (seconds) accompanies `rate_limited`, `queue_full` and `model_unavailable` where the host can estimate it. A host MUST NOT put the user's data, other apps' data, or file paths into error messages.
