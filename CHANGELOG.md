@@ -25,7 +25,7 @@ Proposed clarifications before release:
 - asking for each long job: `long_jobs_window` gains `ask` and a list of idle and time windows, `paused_reason` gains `awaiting_approval`, and `options.background` doesn't start a job before the person answers (05 §5.2.1, §5.2.2, §5.4).
 - job events: each event's `data` is JSON, the `Job`, the segment or the job's progress and estimate (05 §5.2.3); the OpenAPI file adds `JobEvent`, `JobSegment`, `JobProgress` and `JobProgressEvent`.
 - which error each per-app limit gives: `rate_limited` for the request limits, `queue_full` for `max_queued_jobs`, and `outside_grant` with `oml.limit` for `max_job_segments` and `max_job_hours` (05 §5.4, 04 §4.9).
-- only a `done` segment has a result; otherwise the host answers `job_not_found` (05 §5.2.4, 04 §4.9).
+- only a `done` segment has a result; for another segment or an unknown key the host answers `job_not_found` (05 §5.2.4, 04 §4.9).
 - `options.background` when the grant's `long-render` doesn't allow it is `outside_grant` (05 §5.2.1).
 
 Editorial changes before release: the README and overview define OML as a protocol that connects phones and other devices to inference engines over Wi-Fi or the internet; examples use chat and embeddings; open question Q3 is grouped as capability-specific (audio profile), keeping its number.

@@ -1,6 +1,6 @@
 # Test plan: the Jobs profile
 
-**Status: all three steps have landed** (`tests/host/test_jobs.py`). What stays uncovered is listed below, under "Not covered". Spec questions J1 to J4 (open-model-link#43 to #46) are decided in the spec, and the tests follow it. This plan says what the suite will check, what it needs from a host to do so, and in which steps the work lands.
+**Status: all three steps have landed** (`tests/host/test_jobs.py`). What stays uncovered is listed below, under "Not covered". The spec questions found while planning are settled in the spec, and the tests follow it. This plan says what the suite will check, what it needs from a host to do so, and in which steps the work lands.
 
 Spec: [05-jobs-and-queue.md](../../spec/05-jobs-and-queue.md) §5.2 and §5.4, the Jobs row of [07-conformance.md §7.1](../../spec/07-conformance.md), and `schemas/openapi.yaml` (`JobRequest`, `Job`, `Estimate`, `Limits`).
 
@@ -88,12 +88,7 @@ They follow the existing ones (README, "Test-mode controls"): optional, under `/
 - Kinds other than `chat`: in the Audio and Media plans.
 
 ## Spec questions found while planning
-All four are decided in the spec, as listed here.
-
-- **J1. The events' data.** 05 §5.2.3 names the `state`, `segment` and `progress` events, and `openapi.yaml` gives the stream only as `type: string`. There is no schema for each event's data, so the suite can't check more than names. Decided: each event's data is JSON, the `Job`, the segment, or the progress and estimate (05 §5.2.3, `JobEvent`).
-- **J2. Which error for a job over a size limit.** 05 §5.4 says "exceeding a limit gives `rate_limited` or `queue_full`". For `max_job_segments` and `max_job_hours`, a job that can never fit, neither fits well: both suggest retrying later, and §5.2.1 says to reject such a job at once. Decided: `outside_grant` with `oml.limit` and `param` for the size limits; `queue_full` and `rate_limited` for the limits that clear with time (05 §5.4).
-- **J3. The result of a segment that isn't done.** 05 §5.2.4 doesn't say what `GET …/segments/{key}` answers for a queued, failed or skipped segment, or for an unknown key. Decided: only a `done` segment has a result, and otherwise the host answers `job_not_found` (05 §5.2.4).
-- **J4. `background: true` when the grant's `long-render` doesn't allow it.** By the pattern of 04 §4.5 it is probably `outside_grant` with `param` `options.background`, Decided: `outside_grant` with `param` `options.background` (05 §5.2.1).
+Four questions came up while planning: what each event's data holds, which error answers a job over a size limit, what the result of a segment that isn't done answers, and `background: true` when the grant's `long-render` doesn't allow it. They are settled in the spec (05 §5.2.1, §5.2.3, §5.2.4 and §5.4), and the tests follow it.
 
 ## Steps
 Each step is one PR, with the stub host made to pass its own tests.
