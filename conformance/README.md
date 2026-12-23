@@ -127,7 +127,7 @@ The grants have fixed roles; the first four are required:
 | `other` | A chat capability bound to a model that `primary` does not have. No embeddings capability. Best without the `tool_calls` and `json_output` constraints (tests `outside_grant` for them). | Grant boundaries: `outside_grant`, per-app grants, models and queue. |
 | `revoke-self` | A chat capability with a bound model. | The app ends its own grant (`DELETE /oml/v0/grant`). |
 | `revoke-user` | A chat capability with a bound model. | The user revokes the grant (the `revoke` control). |
-| `jobs` (optional) | A chat capability with a bound model, and a `long-render` whose `for` names it. Limits: small `max_queued_jobs` and `max_job_segments`, `long_jobs_window` `any_time`, `run_on_battery` `true`. | The Jobs checks ([plans/jobs.md](plans/jobs.md)). Without it they are skipped. |
+| `jobs` (optional) | A chat capability with a bound model, and a `long-render` whose `for` names it, with `background`. A second chat capability with a bound model, and a `long-render` without `background` whose `for` names it, for the check that `options.background` is refused. Limits: small `max_queued_jobs` and `max_job_segments`, `long_jobs_window` `any_time`, `run_on_battery` `true`. | The Jobs checks ([plans/jobs.md](plans/jobs.md)). Without it they are skipped. |
 | `jobs-ask` (optional) | The same as `jobs`, with `long_jobs_window` `ask`. | Asking for each job (05 §5.4). Without it those checks are skipped. |
 
 To test another host, copy `fixtures/grants.json`, replace the model ids (`echo-1`, `echo-2`, `echo-embed-1`) with models your host has, and drop the `embed` capability if it has no embeddings model. The app ids are made up; they are not real keys. The suite refuses a fixture that breaks these rules, and says why.
@@ -222,14 +222,14 @@ Profiles and requirements from [spec/07-conformance.md](../spec/07-conformance.m
 | Queue events as SSE comments, if sent | Chat | 04 §4.4 | Covered if the host offers `queue-hold` and sends them (a MAY) |
 | Embeddings: string and array input, base64, unknown field, token-array input refused | Chat | 04 §4.6 | Covered if the fixture has an embeddings capability |
 | `GET /oml/v0/jobs`, `job_not_found` | Jobs | 05 §5.2.3, 04 §4.9 | Covered if the host claims Jobs |
-| Creating a chat job by capability or model id; whole-job checks before `202`, with no job created; the order of checks | Jobs | 05 §5.2.1, 04 §4.9 | Covered with the `jobs` role. Over `max_job_segments` or `max_queued_jobs`: `rate_limited` or `queue_full`, as 05 §5.4 says |
+| Creating a chat job by capability or model id; whole-job checks before `202`, with no job created; the order of checks | Jobs | 05 §5.2.1, 04 §4.9 | Covered with the `jobs` role. Over `max_job_segments`: `outside_grant` with `oml.limit`; over `max_queued_jobs`: `queue_full`; `options.background` the grant doesn't allow: `outside_grant` (05 §5.4, §5.2.1) |
 | States and progress; jobs per grant | Jobs | 05 §5.2.2 | Covered with `job-hold` |
-| Events: names, a segment event per finished segment, a last `state` event; closing the stream doesn't cancel | Jobs | 05 §5.2.3 | Covered with `job-hold`; the data isn't checked (open-model-link#43) |
+| Events: names, a segment event per finished segment, a last `state` event; closing the stream doesn't cancel | Jobs | 05 §5.2.3 | Covered with `job-hold`; each event's data is checked against `Job`, `JobSegment` or `JobProgressEvent` |
 | Cancel by the app: done segments keep results, queued ones are skipped | Jobs | 05 §5.2.3 | Covered with `job-hold` |
 | The user's pause, resume and cancel on the host | Jobs | 05 §5.2.3 | Covered with `job-hold` and `job-user` |
 | Asking for each job: `awaiting_approval` until answered, even in the background; now runs it, later makes it `scheduled`, refuse cancels it by the user; the answer shows as a `state` event; never `awaiting_approval` without `ask` | Jobs | 05 §5.4 | Covered with the `jobs-ask` role; the answers need `job-approval`. For a later time, `estimate.start_ms` is checked to be a positive number |
 | Saved segments: after a restart, a job resumes without rendering done segments again, or is `failed` with `host_restarted`; done segments keep their results | Jobs | 05 §5.2.2 | Covered with `job-hold` and `restart` |
-| Results are chat completions; none before `done` (error open, open-model-link#45); retention of at least 24 hours stated; delete | Jobs | 05 §5.2.4 | Covered with the `jobs` role |
+| Results are chat completions; none before `done`, or for an unknown key: `job_not_found`; retention of at least 24 hours stated; delete | Jobs | 05 §5.2.4 | Covered with the `jobs` role |
 | The rest of Jobs (`max_job_hours`, windows, battery and system states), Audio and Media | Jobs, Audio, Media | 04 §4.7–4.8, 05 | Skeletons, skipped: not yet covered |
 
 ### Not covered (self-declared)
@@ -247,7 +247,7 @@ Each item below is also listed as a skipped test in `tests/test_not_covered.py`.
 | 07 §7.2.7: results and voices deleted when the grant ends | Needs Audio or Jobs checks. |
 | 07 §7.2.8 and most of 06 | Host internals. |
 | Manifest updates: narrowing and widening (03 §3.4) | Not yet covered. |
-| Per-app limits: `rate_limited`, `queue_full` (05 §5.4) | Not yet covered. |
+| Per-app request limits: `rate_limited` for `requests_per_minute` and `max_concurrent_requests` (05 §5.4) | Not yet covered. |
 | Cancelling by closing the stream (02 §2.6) | Not observable over the loopback binding. |
 
 ## Spec questions found

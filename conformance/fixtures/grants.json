@@ -147,6 +147,22 @@
               "background": true,
               "max_job_hours": 1
             }
+          },
+          {
+            "id": "chat-fg",
+            "type": "chat",
+            "purpose": "Answers test prompts in jobs that run only while the app is connected."
+          },
+          {
+            "id": "render-fg",
+            "type": "long-render",
+            "purpose": "Runs test prompts as jobs while the app is connected.",
+            "constraints": {
+              "for": [
+                "chat-fg"
+              ],
+              "background": false
+            }
           }
         ]
       },
@@ -154,7 +170,11 @@
         "chat": [
           "echo-1"
         ],
-        "render": []
+        "render": [],
+        "chat-fg": [
+          "echo-1"
+        ],
+        "render-fg": []
       },
       "limits": {
         "requests_per_minute": 600,

@@ -27,5 +27,9 @@ Proposed clarifications before release:
 - `OML-Max-Wait` with no estimate: when the request sent `OML-Max-Wait` and the work would not start at once, the host answers `queue_busy` with `estimated_wait_ms` `null` (05 §5.1, 07 §7.2).
 - an `image_url` part sent to a capability that is not `vision` is `outside_grant` (04 §4.5).
 - asking for each job: the app learns the person's answer from the job's state, `paused_reason` and, for a later time, `estimate.start_ms` (05 §5.4).
+- job events: each event's `data` is JSON, the `Job`, the segment or the job's progress and estimate (05 §5.2.3); the OpenAPI file adds `JobEvent`, `JobSegment`, `JobProgress` and `JobProgressEvent`.
+- which error each per-app limit gives: `rate_limited` for the request limits, `queue_full` for `max_queued_jobs`, and `outside_grant` with `oml.limit` for `max_job_segments` and `max_job_hours` (05 §5.4, 04 §4.9).
+- only a `done` segment has a result; for another segment or an unknown key the host answers `job_not_found` (05 §5.2.4, 04 §4.9).
+- `options.background` when the grant's `long-render` doesn't allow it is `outside_grant` (05 §5.2.1).
 
 Editorial changes before release: the README and overview define OML as a protocol that connects phones and other devices to inference engines over Wi-Fi or the internet; examples use chat and embeddings; open question Q3 is grouped as capability-specific (audio profile), keeping its number.

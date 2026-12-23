@@ -40,7 +40,7 @@ A **job** is work too long to hold one request open for: a full audiobook chapte
 - `capability` is the capability whose work runs (it must be in the `for` list of a granted `long-render`, or be `music`). `model` follows [04-api.md §4.2](04-api.md#42-models-and-capabilities).
 - `kind` is `speech`, `transcription`, `chat`, `image` or `music`. Each segment's `input` takes the same fields as the matching single request ([04-api.md](04-api.md)), without `model` and `stream`.
 - `key` is the app's own id for the segment, unique in the job: 1 to 128 characters from `A-Z a-z 0-9 . _ -`, so it can be used in a URL path as is. It lets the app match results to its own source, and re-render one part by sending a new job with only the changed segments.
-- `options.background: true` asks the host to run the job while no app is connected, if the grant's `long-render` allows `background`. It doesn't let a job start sooner than the grant's `long_jobs_window` allows: where the person chooses for each job (`ask`, §5.4), a background job waits for their answer like any other.
+- `options.background: true` asks the host to run the job while no app is connected, if the grant's `long-render` allows `background`; if it doesn't, the job is `outside_grant`, with `param` `options.background`. It doesn't let a job start sooner than the grant's `long_jobs_window` allows: where the person chooses for each job (`ask`, §5.4), a background job waits for their answer like any other.
 - The host answers `202 Accepted` with the job (§5.2.2). A host MUST check the whole job against the grant and limits before accepting it, and MUST reject it at once rather than fail it later for a reason it could already see.
 
 ### 5.2.2 Job and segment states
@@ -77,6 +77,7 @@ Segments are `queued`, `running`, `done`, `failed` (with an error) or `skipped` 
 ### 5.2.3 Progress, cancel and pause
 
 - `GET /oml/v0/jobs/{id}/events` streams server-sent events: `state`, `segment` (a segment changed state) and `progress`, until the job ends or the stream is closed. Closing the stream does not cancel the job.
+- Each event's `data` is JSON: for `state`, the `Job` (§5.2.2); for `segment`, the segment, as in the job's `segments`; for `progress`, an object with the job's `progress` and `estimate`.
 - `GET /oml/v0/jobs` lists this grant's jobs.
 - `POST /oml/v0/jobs/{id}/cancel` stops the job: queued segments become `skipped`, and a running segment stops as soon as the model allows.
 - The **user** can pause, resume or cancel any job on the host. Apps can't override that.
@@ -84,6 +85,7 @@ Segments are `queued`, `running`, `done`, `failed` (with an error) or `skipped` 
 ### 5.2.4 Results and retention
 
 - `GET /oml/v0/jobs/{id}/segments/{key}` returns the segment's result: audio in the requested format, the JSON response for `chat` or `transcription`, or the image.
+- Only a `done` segment has a result. For a segment in any other state, or a `key` the job doesn't have, the host answers `job_not_found`. The job (§5.2.2) tells the app why there is no result.
 - `DELETE /oml/v0/jobs/{id}` cancels the job if needed and deletes its results.
 - A host keeps results for **at least the retention period it states** in `GET /oml/v0/host` (`job_result_retention_seconds`), which MUST be at least 24 hours, counted from when the job ends. After that it MAY delete them.
 - How a host wakes an app when a job finishes, when the app isn't connected, is open ([08-open-questions.md, Q5](08-open-questions.md#q5-telling-an-app-that-a-job-has-finished)). In v0.1 the app polls or listens to events while connected.
@@ -122,4 +124,8 @@ The user sets limits per app at pairing and can change them later. A host MUST e
 
 **Asking for each job.** With `long_jobs_window` `ask`, the host accepts a job (`202`, after the checks in §5.2.1) and then asks the person on the host when it may run: now, in a window, or when the computer is idle. Until they answer, the job is `paused` with `paused_reason` `awaiting_approval`; once they choose a later time it is `scheduled`. If they refuse, the job ends `cancelled`, with `cancelled_by` `user`. An app SHOULD tell its user that the job is waiting for approval on the host, not that it is paused. How long a host lets a job wait for an answer is up to the host; it MAY cancel it in the same way. The app learns the answer from the job's state, in the `state` event (§5.2.3) and from `GET /oml/v0/jobs/{id}`: the new `paused_reason`, and, once a later time is chosen, `estimate.start_ms`.
 
-The grant (`GET /oml/v0/grant`) shows the current values. Exceeding a limit gives `rate_limited` or `queue_full` with `retry_after_ms` where known.
+The grant (`GET /oml/v0/grant`) shows the current values. Exceeding a limit gives:
+
+- `requests_per_minute` or `max_concurrent_requests`: `rate_limited`, with `oml.limit` naming the limit and `retry_after_ms` where known;
+- `max_queued_jobs`: `queue_full`, with `retry_after_ms` where known;
+- `max_job_segments` or `max_job_hours`: `outside_grant`, with `oml.limit` naming the limit and `param` `segments`, for either limit. A job over these limits can never run as it is, so a later retry doesn't help: the app must make the job smaller, or ask its user to change the limit.
