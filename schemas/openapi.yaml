@@ -617,14 +617,23 @@ components:
         max_job_hours: { type: number, minimum: 0 }
         long_jobs_window:
           oneOf:
-            - enum: [any_time, idle_only]
-            - type: object
-              description: A daily window in the host's local time.
-              required: [start, end]
-              properties:
-                start: { type: string, pattern: '^[0-2][0-9]:[0-5][0-9]$' }
-                end: { type: string, pattern: '^[0-2][0-9]:[0-5][0-9]$' }
+            - enum: [any_time, idle_only, ask]
+            - $ref: '#/components/schemas/DailyWindow'
+            - type: array
+              description: Any of these (spec/05-jobs-and-queue.md §5.4).
+              minItems: 1
+              items:
+                oneOf:
+                  - const: idle_only
+                  - $ref: '#/components/schemas/DailyWindow'
         run_on_battery: { type: boolean }
+    DailyWindow:
+      type: object
+      description: A daily window in the host's local time.
+      required: [start, end]
+      properties:
+        start: { type: string, pattern: '^[0-2][0-9]:[0-5][0-9]$' }
+        end: { type: string, pattern: '^[0-2][0-9]:[0-5][0-9]$' }
     Grant:
       type: object
       required: [grant_id, app_id, host_id, manifest_digest, capabilities, limits, created_at]
@@ -908,7 +917,7 @@ components:
               basis: { enum: [measured, rough, null] }
               paused_reason: { $ref: '#/components/schemas/PausedReason' }
     PausedReason:
-      enum: [on_battery, user, scheduled, host_busy, host_offline_resumed, null]
+      enum: [on_battery, user, scheduled, awaiting_approval, host_busy, host_offline_resumed, null]
     ErrorBody:
       type: object
       required: [type, message]
