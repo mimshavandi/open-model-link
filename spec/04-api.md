@@ -61,7 +61,15 @@
 }
 ```
 
-- `status` is `ready` (at least one bound model can run), `busy` (can run, but the queue is long), `unavailable` (models are bound but none can run now, for example the computer is short of memory) or `missing` (none bound; see `capability_missing`).
+- `status` is `ready` (at least one bound model can run), `busy` (can run, but the queue is long), `unavailable` (models are bound but none can run now, for example the computer is short of memory) or `missing` (none bound; see `capability_missing`). A host that can estimate waits reports `busy` when its estimate for new work is long, by its own measure. A host without an estimate reports `busy` while other work is already waiting to run, and `ready` otherwise.
+- `host_link` is the host's link for adding a model ([03-manifest.md §3.6](03-manifest.md#36-a-missing-capability)). A host that has no such link leaves the field out, rather than sending `null` or an empty string.
+- `fit.rating` says how the model fits this computer now:
+  - `good`: it fits in the memory available with room to spare, and runs at a usable speed for its capability;
+  - `tight`: it runs, but near the limit. The host expects a shorter usable context, a lower speed, or other models to be unloaded first, and it may fail if memory runs short;
+  - `too_large`: the host expects it not to run on this computer;
+  - `unknown`: the host can't tell.
+
+  `memory_required_bytes`, `memory_available_bytes` and `speed`, where given, let an app judge for itself; `measured` says whether they come from runs on this computer.
 - `runs_on` is `this_computer` or `elsewhere` ([03-manifest.md §3.3](03-manifest.md#33-constraints), `allow_remote`).
 - **Model addressing.** Wherever a request takes `model`, the app MAY send either a model id from this list or a capability `id` from its manifest. With a capability id, the host picks one of the models bound to it, and SHOULD prefer one that is already loaded.
 
