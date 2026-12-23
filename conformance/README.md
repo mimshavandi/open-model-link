@@ -197,7 +197,7 @@ Profiles and requirements from [spec/07-conformance.md](../spec/07-conformance.m
 | An endpoint id with no grant gets no answer | Core | 02 §2.6 | Covered (over the loopback binding) |
 | `grant_revoked` after the app ends its grant | Core | 01 §1.6 | Covered |
 | `grant_revoked` after the user revokes | Core | 01 §1.6 | Covered if the host offers the `revoke` control |
-| A request waiting in the queue is answered `grant_revoked` when the grant ends | Core | 01 §1.6 | Covered if the host offers `queue-hold` |
+| A request waiting in the queue is answered `grant_revoked` when the grant ends | Core | 01 §1.6 | Covered if the host offers `queue-hold`. Without it, `test_app_ends_own_grant` still ends the grant and checks the refusals, but skips this check, as `test_user_revokes_grant` does (which also needs `revoke`). |
 | `unknown_endpoint` for a path the host doesn't serve; `method_not_allowed` with an `Allow` header | Core | 04 §4.9 | Covered |
 | Error bodies: shape (`ErrorResponse`, with the details each type requires), HTTP status per type, no file paths in messages | Core | 04 §4.9 | Covered for every error the suite triggers: `invalid_request`, `unknown_endpoint`, `method_not_allowed`, `unsupported_parameter`, `outside_grant`, `capability_missing`, `queue_busy`, `payload_too_large`, `grant_revoked` |
 | Order of checks: a request that breaks two rules gets the first failing check's error | Chat | 04 §4.9 | Covered for pairs of the checks from the path to `unsupported_parameter`; the last needs `queue-hold` |
