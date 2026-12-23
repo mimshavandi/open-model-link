@@ -932,6 +932,8 @@ components:
         type:
           enum:
             - invalid_request
+            - unknown_endpoint
+            - method_not_allowed
             - manifest_invalid
             - unsupported_parameter
             - pairing_failed

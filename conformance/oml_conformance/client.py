@@ -16,6 +16,8 @@ DEFAULT_TIMEOUT = 10.0
 # spec/04-api.md §4.9: error type -> HTTP status.
 ERROR_STATUS = {
     "invalid_request": 400,
+    "unknown_endpoint": 404,
+    "method_not_allowed": 405,
     "manifest_invalid": 400,
     "unsupported_parameter": 400,
     "pairing_failed": 401,
