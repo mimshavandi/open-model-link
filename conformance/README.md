@@ -266,4 +266,5 @@ Where the spec text does not say what a host must do, the suite does not guess. 
 | `tests/static/` | Checks that need no host. |
 | `tests/host/` | Checks against a running host, marked by profile. |
 | `tests/test_not_covered.py` | Requirements the suite does not test, listed as skipped. |
+| `plans/` | Test plans for profiles not yet covered: [Jobs](plans/jobs.md). |
 | `stub_host/` | The stub host (standard library only). Not an implementation of OML. |
