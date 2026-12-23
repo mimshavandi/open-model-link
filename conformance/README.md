@@ -217,7 +217,7 @@ Profiles and requirements from [spec/07-conformance.md](../spec/07-conformance.m
 | Queue events as SSE comments, if sent | Chat | 04 §4.4 | Covered if the host offers `queue-hold` and sends them (a MAY) |
 | Embeddings: string and array input, base64, unknown field, token-array input refused | Chat | 04 §4.6 | Covered if the fixture has an embeddings capability |
 | `GET /oml/v0/jobs`, `job_not_found` | Jobs | 05 §5.2.3, 04 §4.9 | Covered if the host claims Jobs |
-| Creating a chat job by capability or model id; whole-job checks before `202`, with no job created; the order of checks | Jobs | 05 §5.2.1, 04 §4.9 | Covered with the `jobs` role. Over `max_job_segments` or `max_queued_jobs`: only that it is refused, since the error is open (open-model-link#44) |
+| Creating a chat job by capability or model id; whole-job checks before `202`, with no job created; the order of checks | Jobs | 05 §5.2.1, 04 §4.9 | Covered with the `jobs` role. Over `max_job_segments` or `max_queued_jobs`: `rate_limited` or `queue_full`, as 05 §5.4 says |
 | States and progress; jobs per grant | Jobs | 05 §5.2.2 | Covered with `job-hold` |
 | Events: names, a segment event per finished segment, a last `state` event; closing the stream doesn't cancel | Jobs | 05 §5.2.3 | Covered with `job-hold`; the data isn't checked (open-model-link#43) |
 | Cancel by the app: done segments keep results, queued ones are skipped | Jobs | 05 §5.2.3 | Covered with `job-hold` |

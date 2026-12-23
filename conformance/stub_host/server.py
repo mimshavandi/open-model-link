@@ -65,6 +65,7 @@ ERROR_STATUS = {
     "capability_missing": 404,
     "queue_busy": 503,
     "payload_too_large": 413,
+    "rate_limited": 429,
     "queue_full": 503,
     "job_not_found": 404,
     "internal": 500,
@@ -868,10 +869,6 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError("outside_grant", "No long-render in this grant covers that capability.", "capability")
         if options.get("background") and not render["constraints"].get("background"):
             raise ApiError("outside_grant", "This grant doesn't allow background jobs.", "options.background")
-        if len(segments) > grant.limits["max_job_segments"]:
-            # Which error is open: open-model-link#44. The stub follows its recommendation.
-            raise ApiError("outside_grant", "The job has more segments than this app may send.", "segments",
-                           {"limit": "max_job_segments"})
         found, model = self._resolve(grant, body.get("model", cap_id), {"chat", "vision"})
         if found != cap_id:
             raise ApiError("outside_grant", "That model is not bound to this capability.", "model")
@@ -891,7 +888,12 @@ class Handler(BaseHTTPRequestHandler):
                 if k in inputs[i]:
                     raise ApiError("unsupported_parameter", f"A job input has no {k}.", f"segments[{i}].input.{k}")
             self._prefixed(i, self._unsupported_chat, {**inputs[i], "model": "-"})
-        # the app's job limit
+        # rate_limited, then queue_full: the per-app limits (05 §5.4). Whether a
+        # job that can never fit should get another error is open-model-link#44.
+        if len(segments) > grant.limits["max_job_segments"]:
+            raise ApiError(
+                "rate_limited", "The job has more segments than this app may send.", oml={"limit": "max_job_segments"}
+            )
         with st.cond:
             active = [j for j in st.jobs.values() if j["app_id"] == grant.app_id and j["state"] in ("queued", "running")]
             if len(active) >= grant.limits["max_queued_jobs"]:
@@ -1012,7 +1014,8 @@ class Handler(BaseHTTPRequestHandler):
             job = self._job(grant, job_id)
             seg = next((s for s in job["segments"] if s["key"] == key), None)
             if seg is None or seg["state"] != "done":
-                # Which error is open: open-model-link#45. The stub follows its recommendation.
+                # The spec has no error for this yet (open-model-link#45). job_not_found is
+                # the table's type for a job resource that isn't there.
                 raise ApiError("job_not_found", "No result for that segment.")
             result = seg["result"]
         self._send_json(200, result)

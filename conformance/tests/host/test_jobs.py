@@ -8,7 +8,6 @@ Numbers in the docstrings are the plan's test numbers.
 
 from __future__ import annotations
 
-import json
 import time
 
 import pytest
@@ -172,9 +171,12 @@ def test_whole_job_checks(jobs, job_cap, name, change, error, param):
 
 
 def test_too_many_segments_is_refused(jobs, jobs_grant, job_cap):
-    """3: over max_job_segments. Which error is open-model-link#44."""
+    """3: over max_job_segments. 05 §5.4 allows rate_limited or queue_full
+    (open-model-link#44 asks whether that should change)."""
     before = job_ids(jobs)
-    assert_refused(jobs.post(JOBS, job_body(job_cap, jobs_grant.limits["max_job_segments"] + 1)))
+    r = jobs.post(JOBS, job_body(job_cap, jobs_grant.limits["max_job_segments"] + 1))
+    assert_refused(r)
+    assert r.json()["error"]["type"] in ("rate_limited", "queue_full"), r.describe()
     assert job_ids(jobs) == before, "a refused job must not be created"
 
 
@@ -192,6 +194,10 @@ def test_too_many_jobs_is_refused(jobs, jobs_grant, job_cap, held_jobs, made):
     [
         ("invalid_request", lambda b: (b.update(capability="oml-conformance-no-such-capability"), _set_key(1, "part-0")(b))),
         ("outside_grant", lambda b: b.update(capability="oml-conformance-no-such-capability", **{UNKNOWN: 1})),
+        (
+            "outside_grant",
+            lambda b: (b.update(capability="oml-conformance-no-such-capability"), _set_input(0, UNKNOWN, 1)(b)),
+        ),
     ],
 )
 def test_order_of_checks(jobs, job_cap, first, change):
@@ -229,20 +235,22 @@ def test_jobs_are_per_grant(jobs, other, job_cap, made):
 # --- events (§5.2.3) ----------------------------------------------------------
 
 
-def _events(resp) -> list[tuple[str, object]]:
-    out = []
+def _event_names(resp) -> list[str]:
+    """The names of the events, until the host ends the stream. What their data
+    holds is open (open-model-link#43), so the data isn't read."""
+    names = []
     for item in sse.parse(resp.iter_lines()):
         if item.comment is not None:
             continue
-        ev = item.event
-        assert ev.event != "__unterminated__", "the event stream ended in the middle of an event"
-        out.append((ev.event, json.loads(ev.data)))
-    return out
+        assert item.event.event != "__unterminated__", "the event stream ended in the middle of an event"
+        names.append(item.event.event)
+    return names
 
 
 def test_events_follow_the_job(jobs, job_cap, held_jobs, made):
-    """8: a segment event per finished segment, then a state event, then the stream ends.
-    What each event's data holds is open-model-link#43, so only names and JSON are checked."""
+    """8: §5.2.3 names the events, and sends a segment event when a segment
+    changes state, so each finished segment gives at least one. Their order and
+    data aren't set (open-model-link#43), so neither is checked."""
     job = create(jobs, job_body(job_cap, 2), made)
     resp = jobs.open("GET", f"{JOBS}/{job['id']}/events", timeout=30)
     try:
@@ -250,13 +258,11 @@ def test_events_follow_the_job(jobs, job_cap, held_jobs, made):
         ctype = (resp.header("content-type") or "").split(";")[0].strip().lower()
         assert ctype == "text/event-stream", f"§5.2.3: events are text/event-stream, got {ctype!r}"
         held_jobs.step_job(job["id"], 2)
-        events = _events(resp)
+        names = _event_names(resp)
     finally:
         resp.close()
-    names = [name for name, _ in events]
     assert set(names) <= {"state", "segment", "progress"}, f"§5.2.3 names state, segment and progress, got {names}"
-    assert names.count("segment") == 2, f"expected a segment event per finished segment, got {names}"
-    assert names[-1] == "state", f"the last event must be the job's state, got {names}"
+    assert names.count("segment") >= 2, f"expected at least one segment event per finished segment, got {names}"
 
 
 def test_closing_events_does_not_cancel(jobs, job_cap, held_jobs, made):
