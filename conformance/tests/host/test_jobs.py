@@ -1,9 +1,11 @@
-"""Jobs profile, step 1 of conformance/plans/jobs.md: creating a job, states and
-progress, events, cancel, results and deletion (spec/05-jobs-and-queue.md §5.2).
+"""Jobs profile, steps 1 and 2 of conformance/plans/jobs.md: creating a job,
+states and progress, events, cancel, results and deletion, the user's actions
+on the host, and asking for each job (spec/05-jobs-and-queue.md §5.2, §5.4).
 
-Chat jobs only, from the fixture's optional `jobs` role. Tests that need a job
-to wait use the optional `job-hold` test-mode control, and skip without it.
-Numbers in the docstrings are the plan's test numbers.
+Chat jobs only, from the fixture's optional `jobs` and `jobs-ask` roles. Tests
+that need a job to wait, or someone on the host to act, use the optional
+`job-hold`, `job-user` and `job-approval` test-mode controls, and skip without
+them. Numbers in the docstrings are the plan's test numbers.
 """
 
 from __future__ import annotations
@@ -14,8 +16,9 @@ import pytest
 
 from oml_conformance import sse
 from oml_conformance.client import assert_error, assert_json_content_type
-from oml_conformance.controls import JOB_HOLD
+from oml_conformance.controls import JOB_APPROVAL, JOB_HOLD, JOB_USER
 from oml_conformance.schemas import assert_valid_component, assert_valid_response
+from oml_conformance.testing import Background
 
 pytestmark = pytest.mark.profile("jobs")
 
@@ -63,6 +66,42 @@ def held_jobs(controls):
     controls.hold_jobs()
     yield controls
     controls.release_jobs()
+
+
+@pytest.fixture(scope="session")
+def ask_grant(grant_fixture):
+    if not grant_fixture.has("jobs-ask"):
+        pytest.skip("grants fixture has no `jobs-ask` role")
+    return grant_fixture["jobs-ask"]
+
+
+@pytest.fixture(scope="session")
+def ask(client_for, ask_grant):
+    return client_for("jobs-ask")
+
+
+@pytest.fixture
+def ask_made(ask):
+    ids: list[str] = []
+    yield ids
+    for job_id in ids:
+        ask.call("DELETE", f"{JOBS}/{job_id}")
+
+
+def _needs(controls, control: str, why: str):
+    if not controls.offers(control):
+        pytest.skip(f"host offers no {control} test-mode control, so {why}")
+    return controls
+
+
+@pytest.fixture
+def job_user(controls):
+    return _needs(controls, JOB_USER, "the user's actions on the host can't be triggered")
+
+
+@pytest.fixture
+def job_approval(controls):
+    return _needs(controls, JOB_APPROVAL, "no one can answer an `ask`")
 
 
 def job_body(cap: str, n: int = 2, **extra) -> dict:
@@ -326,3 +365,116 @@ def test_delete(jobs, job_cap, made):
     assert r.status == 204, f"DELETE: expected 204, got {r.describe()}"
     assert_error(jobs.get(f"{JOBS}/{job['id']}"), "job_not_found")
     assert_error(jobs.get(f"{JOBS}/{job['id']}/segments/part-0"), "job_not_found")
+
+
+# --- the user's actions on the host (§5.2.3) ------------------------------------
+
+
+def test_user_pause_resume_and_cancel(jobs, job_cap, held_jobs, job_user, made):
+    """11: the user can pause, resume or cancel any job on the host."""
+    job = create(jobs, job_body(job_cap, 2), made)
+    job_user.user_job(job["id"], "pause")
+    job = get_job(jobs, job["id"])
+    assert (job["state"], job.get("paused_reason")) == ("paused", "user"), job
+    job_user.user_job(job["id"], "resume")
+    job = get_job(jobs, job["id"])
+    assert job["state"] in ("queued", "running"), f"after resume the job runs again, got {job['state']!r}"
+    job_user.user_job(job["id"], "cancel")
+    job = get_job(jobs, job["id"])
+    assert (job["state"], job.get("cancelled_by")) == ("cancelled", "user"), job
+
+
+# --- asking for each job (§5.4 `ask`) -------------------------------------------
+
+
+def _ask_cap(ask_grant) -> str:
+    for c in ask_grant.manifest["capabilities"]:
+        if c["type"] == "long-render" and c["id"] in ask_grant.capabilities:
+            for cap in c["constraints"]["for"]:
+                if cap in ask_grant.bound("chat"):
+                    return cap
+    pytest.skip("the `jobs-ask` role has no long-render for a bound chat capability")
+
+
+def _awaiting(client, job_id: str) -> dict:
+    job = get_job(client, job_id)
+    assert (job["state"], job.get("paused_reason")) == ("paused", "awaiting_approval"), (
+        f"§5.4: under `ask` a job waits for the person, got {job['state']!r}/{job.get('paused_reason')!r}"
+    )
+    assert job["progress"]["segments_done"] == 0, "a job waiting for approval must not have run"
+    return job
+
+
+@pytest.mark.parametrize("background", [False, True])
+def test_ask_waits_for_the_person(ask, ask_grant, ask_made, background):
+    """17: accepted, then paused awaiting_approval, and not started, even in the background."""
+    extra = {"options": {"background": True}} if background else {}
+    job = create(ask, job_body(_ask_cap(ask_grant), 1, **extra), ask_made)
+    _awaiting(ask, job["id"])
+    # This only shows the job stayed waiting for half a second, not that it never starts.
+    time.sleep(0.5)
+    _awaiting(ask, job["id"])
+
+
+def test_ask_now_runs_the_job(ask, ask_grant, job_approval, ask_made):
+    """18: when the person says now, the job runs."""
+    job = create(ask, job_body(_ask_cap(ask_grant), 1), ask_made)
+    _awaiting(ask, job["id"])
+    job_approval.approve_job(job["id"], "now")
+    assert wait_ended(ask, job["id"])["state"] == "completed"
+
+
+def test_ask_later_is_scheduled(ask, ask_grant, job_approval, ask_made):
+    """19: when the person picks a later time, the job is scheduled. Whether
+    estimate.start_ms must show that time is open-model-link#41, so it isn't checked."""
+    job = create(ask, job_body(_ask_cap(ask_grant), 1), ask_made)
+    _awaiting(ask, job["id"])
+    job_approval.approve_job(job["id"], "later", start_in_ms=3_600_000)
+    job = get_job(ask, job["id"])
+    assert (job["state"], job.get("paused_reason")) == ("paused", "scheduled"), job
+
+
+def test_ask_refused_is_cancelled_by_the_user(ask, ask_grant, job_approval, ask_made):
+    """20: when the person refuses, the job ends cancelled by the user, with nothing done."""
+    job = create(ask, job_body(_ask_cap(ask_grant), 2), ask_made)
+    _awaiting(ask, job["id"])
+    job_approval.approve_job(job["id"], "refuse")
+    job = get_job(ask, job["id"])
+    assert (job["state"], job.get("cancelled_by")) == ("cancelled", "user"), job
+    assert not any(seg["state"] == "done" for seg in job["segments"]), "a refused job has no done segments"
+
+
+def test_ask_answer_shows_in_events(ask, ask_grant, job_approval, ask_made):
+    """21: after the person answers, a state event arrives (§5.2.3). A host may
+    or may not send a snapshot when the stream opens, so only events read from
+    the answer on count. What the event holds is open-model-link#43 and #41, so
+    only that one comes is checked."""
+    job = create(ask, job_body(_ask_cap(ask_grant), 1), ask_made)
+    _awaiting(ask, job["id"])
+    resp = ask.open("GET", f"{JOBS}/{job['id']}/events", timeout=30)
+    try:
+        assert resp.status == 200, f"expected 200, got HTTP {resp.status}"
+        events: list[tuple[float, str]] = []
+
+        def read() -> None:
+            for item in sse.parse(resp.iter_lines()):
+                if item.comment is None:
+                    events.append((time.monotonic(), item.event.event))
+
+        reader = Background(read)
+        time.sleep(0.5)  # let anything sent on opening arrive before the answer
+        answered = time.monotonic()
+        job_approval.approve_job(job["id"], "refuse")
+        assert reader.join(10), "the event stream didn't end after the job was cancelled"
+        assert reader.error is None, repr(reader.error)
+    finally:
+        resp.close()
+    after = [name for at, name in events if at > answered]
+    assert "state" in after, f"a state event must follow the answer; after it came {after}, before it {len(events) - len(after)}"
+
+
+def test_any_time_never_awaits_approval(jobs, job_cap, made):
+    """22: without `ask`, a job never waits for approval."""
+    job = create(jobs, job_body(job_cap, 1), made)
+    assert job.get("paused_reason") != "awaiting_approval"
+    assert get_job(jobs, job["id"]).get("paused_reason") != "awaiting_approval"

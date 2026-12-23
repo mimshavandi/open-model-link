@@ -166,6 +166,54 @@
         "run_on_battery": true
       },
       "expires_at": null
+    },
+    "jobs-ask": {
+      "app_id": "35f542fcf601253dcb9cb9a16cd57aa149fe0972eb0e78bb4dc8466e05b98335",
+      "manifest": {
+        "oml": "0.1",
+        "app": {
+          "name": "Conformance Jobs Ask",
+          "developer": "OML conformance suite",
+          "version": "0.1.0"
+        },
+        "purpose": "Exercises jobs that the person approves one by one.",
+        "capabilities": [
+          {
+            "id": "chat",
+            "type": "chat",
+            "required": true,
+            "purpose": "Answers test prompts."
+          },
+          {
+            "id": "render",
+            "type": "long-render",
+            "purpose": "Runs test prompts as jobs.",
+            "constraints": {
+              "for": [
+                "chat"
+              ],
+              "background": true,
+              "max_job_hours": 1
+            }
+          }
+        ]
+      },
+      "capabilities": {
+        "chat": [
+          "echo-1"
+        ],
+        "render": []
+      },
+      "limits": {
+        "requests_per_minute": 600,
+        "max_concurrent_requests": 8,
+        "max_queued_jobs": 2,
+        "max_job_segments": 4,
+        "max_job_hours": 1,
+        "long_jobs_window": "ask",
+        "run_on_battery": true
+      },
+      "expires_at": null
     }
   },
   "no_grant_app_id": "332683256cc1277f5fe2e5a5f5fc4a660977c3b91633f9d2468914d0e1e3d4d3"

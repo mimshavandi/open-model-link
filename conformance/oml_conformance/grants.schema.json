@@ -14,7 +14,7 @@
       "required": ["primary", "other", "revoke-self", "revoke-user"],
       "additionalProperties": false,
       "patternProperties": {
-        "^(primary|other|revoke-self|revoke-user|jobs)$": { "$ref": "#/$defs/grant" }
+        "^(primary|other|revoke-self|revoke-user|jobs|jobs-ask)$": { "$ref": "#/$defs/grant" }
       }
     },
     "no_grant_app_id": {
