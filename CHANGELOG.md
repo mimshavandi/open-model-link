@@ -24,7 +24,7 @@ Proposed clarifications before release:
 - what a host reports: `basis` is `null` exactly when the estimate is (05 §5.2.2); `busy` for a host without an estimate, `host_link` left out when the host has none, and what each `fit.rating` means, including `unknown` (04 §4.2).
 - asking for each long job: `long_jobs_window` gains `ask` and a list of idle and time windows, `paused_reason` gains `awaiting_approval`, and `options.background` doesn't start a job before the person answers (05 §5.2.1, §5.2.2, §5.4).
 - "at once" means without waiting for queued or running work, or for the person on the host (00 §0.6); a conformance run's time bounds are in 07 §7.3.
-- `OML-Max-Wait` with no estimate: if the work would not start at once, the host answers `queue_busy` with `estimated_wait_ms` `null` (05 §5.1, 07 §7.2).
+- `OML-Max-Wait` with no estimate: when the request sent `OML-Max-Wait` and the work would not start at once, the host answers `queue_busy` with `estimated_wait_ms` `null` (05 §5.1, 07 §7.2).
 - an `image_url` part sent to a capability that is not `vision` is `outside_grant` (04 §4.5).
 - asking for each job: the app learns the person's answer from the job's state, `paused_reason` and, for a later time, `estimate.start_ms` (05 §5.4).
 

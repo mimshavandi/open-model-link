@@ -24,7 +24,7 @@ A conforming host:
 2. never downloads or enables a model because an app asked;
 3. shows only matching models at pairing, and never a `too_large` one;
 4. refuses unknown request fields with `unsupported_parameter` instead of ignoring them;
-5. answers `queue_busy` at once when its wait estimate exceeds `OML-Max-Wait`, or when it has no estimate and the work would not start at once;
+5. when the request sent `OML-Max-Wait`, answers `queue_busy` at once if its wait estimate exceeds it, or if it has no estimate and the work would not start at once;
 6. sends `null`, not a made-up number, when it has no wait estimate;
 7. deletes an app's results and voices when its grant ends;
 8. keeps the user's own data out of every app's reach.

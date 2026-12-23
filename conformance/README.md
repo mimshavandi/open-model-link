@@ -215,7 +215,7 @@ Profiles and requirements from [spec/07-conformance.md](../spec/07-conformance.m
 | `outside_grant`: refused capability (with `oml.capability`), model bound to another app, an unknown model, capability not in the manifest (an embeddings model of the host, asked for by `other`, whose manifest has no embeddings), JSON output or tools without their constraint | Chat | 03 §3.4, 04 §4.5 | Covered; the manifest case needs an embeddings model in `primary`, the constraint cases a bound chat capability without the constraint |
 | `capability_missing` with the capability id and type; `host_link` left out rather than empty | Chat | 03 §3.6, 04 §4.2 | Covered |
 | Streaming: `text/event-stream`, `data:` events matching `ChatCompletionChunk`, ends with `data: [DONE]`; `include_usage` | Chat | 04 §4.4, §4.5 | Covered |
-| `queue_busy` at once when the estimate exceeds `OML-Max-Wait`, or with `estimated_wait_ms` `null` when there is no estimate | Chat | 05 §5.1, 07 §7.2.5 | Covered if the host offers `queue-hold`, within the 2 s bound of 07 §7.3 |
+| When the request sent `OML-Max-Wait`: `queue_busy` at once when the estimate exceeds it, or with `estimated_wait_ms` `null` when there is no estimate | Chat | 05 §5.1, 07 §7.2.5 | Covered if the host offers `queue-hold`, within the 2 s bound of 07 §7.3 |
 | `null` estimate, and `null` `basis`, when the host has none | Chat | 05 §5.2.2, §5.3, 07 §7.2.6 | Covered if the host offers `queue-hold` |
 | Queue shows only this app's work | Chat | 05 §5.3 | Covered if the host offers `queue-hold` |
 | Queue events as SSE comments, if sent | Chat | 04 §4.4 | Covered if the host offers `queue-hold` and sends them (a MAY) |
@@ -250,7 +250,7 @@ Each item below is also listed as a skipped test in `tests/test_not_covered.py`.
 
 ## Spec questions found
 
-Where the spec text does not say what a host must do, the suite does not guess. It skips the check, or checks only what the text says. Questions found this way are filed as issues with the `needs-owner` label, and the suite follows the spec text until they are decided. None is open now.
+Where the spec text does not say what a host must do, the suite does not guess. It skips the check, or checks only what the text says. Questions found this way are filed as issues, and the suite follows the spec text until they are settled. None is open now.
 
 ## Layout
 
