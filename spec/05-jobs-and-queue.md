@@ -72,7 +72,7 @@ Segments are `queued`, `running`, `done`, `failed` (with an error) or `skipped` 
 
 **Saved segments.** A host MUST save each finished segment's result before marking it `done`. A host that survives a restart with the job MUST resume from the segments not yet `done`, and MUST NOT render a `done` segment again. A host that can't keep jobs across a restart MUST mark them `failed`, with `error.type` `internal` and `error.oml.reason` `host_restarted`, rather than lose them silently.
 
-**Estimates.** `estimate.start_ms` and `finish_ms` are the host's best estimate from now, and `basis` is `measured` (from timings on this machine) or `rough`. When the host has no reasonable estimate it MUST send `null`, not a guess presented as an estimate.
+**Estimates.** `estimate.start_ms` and `finish_ms` are the host's best estimate from now, and `basis` is `measured` (from timings on this machine) or `rough`. When the host has no reasonable estimate it MUST send `null`, not a guess presented as an estimate. `basis` MUST be `null` when every estimate it describes is `null`, and MUST NOT be `null` otherwise. The same holds for `estimated_wait_ms` and `basis` in queue feedback (§5.3).
 
 ### 5.2.3 Progress, cancel and pause
 
