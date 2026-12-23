@@ -362,7 +362,7 @@ class Handler(BaseHTTPRequestHandler):
                 done = job is not None and (
                     self._user_action(job, body.get("action"))
                     if path.endswith("job-user")
-                    else self._approval(job, body.get("choice"))
+                    else self._approval(job, body.get("choice"), body.get("start_in_ms"))
                 )
             if done:
                 self._send_empty(204)
@@ -530,7 +530,9 @@ class Handler(BaseHTTPRequestHandler):
             if not st.hold_active:
                 return None
             est = st.hold_estimate
-            if max_wait is not None and est is not None and est > max_wait:
+            # 05 §5.1: a held queue means the work won't start at once; with no
+            # estimate the host can't promise the app's limit, so queue_busy.
+            if max_wait is not None and (est is None or est > max_wait):
                 raise ApiError(
                     "queue_busy",
                     "The wait is longer than this request allows.",
@@ -649,7 +651,18 @@ class Handler(BaseHTTPRequestHandler):
 
     def _chat_constraint(self, body: dict[str, Any], grant: Grant, cap_id: str) -> None:
         """outside_grant: grant constraints (§4.5)."""
-        constraints = grant.manifest_caps[cap_id].get("constraints", {})
+        cap = grant.manifest_caps[cap_id]
+        if cap["type"] != "vision":
+            for i, m in enumerate(body["messages"]):
+                for j, part in enumerate(m["content"] if isinstance(m.get("content"), list) else []):
+                    if part.get("type") == "image_url":
+                        raise ApiError(
+                            "outside_grant",
+                            "Image parts need a vision capability.",
+                            f"messages[{i}].content[{j}]",
+                            oml={"capability": {"id": cap_id, "type": cap["type"]}},
+                        )
+        constraints = cap.get("constraints", {})
         rf = body.get("response_format")
         if rf is not None and rf.get("type") in ("json_object", "json_schema") and not constraints.get("json_output"):
             raise ApiError("outside_grant", "JSON output needs the json_output constraint.", "response_format")
@@ -949,7 +962,7 @@ class Handler(BaseHTTPRequestHandler):
             "created_at": job["created_at"],
             "ended_at": job["ended_at"],
             "progress": {"segments_total": total, "segments_done": done, "fraction": done / total},
-            "estimate": {"start_ms": None, "finish_ms": None, "basis": None},
+            "estimate": Handler._estimate(job),
             "paused_reason": job["paused_reason"],
             "cancelled_by": job["cancelled_by"],
             "segments": [Handler._segment_json(job, s) for s in job["segments"]],
@@ -987,6 +1000,14 @@ class Handler(BaseHTTPRequestHandler):
             self._end_job(job, "completed", None)
         self.state.cond.notify_all()
 
+    @staticmethod
+    def _estimate(job: dict[str, Any]) -> dict[str, Any]:
+        """The stub has no timings, so only a time the person chose is known."""
+        start_at = job.get("start_at")
+        if start_at is None or job["state"] != "paused":
+            return {"start_ms": None, "finish_ms": None, "basis": None}
+        return {"start_ms": max(0, int((start_at - time.monotonic()) * 1000)), "finish_ms": None, "basis": "rough"}
+
     def _set_state(self, job: dict[str, Any], state: str, paused_reason: str | None) -> None:
         """Change a job's state and send a state event. Call with state.cond held."""
         job["state"], job["paused_reason"] = state, paused_reason
@@ -1014,15 +1035,15 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
-    def _approval(self, job: dict[str, Any], choice: Any) -> bool:
+    def _approval(self, job: dict[str, Any], choice: Any, start_in_ms: Any = None) -> bool:
         """The job-approval control: the person answers an `ask` (05 §5.4)."""
         if job["state"] != "paused" or job["paused_reason"] != "awaiting_approval":
             return False
         if choice == "now":
             self._set_state(job, "queued", None)
-        elif choice == "later":
-            # Whether estimate.start_ms should show the chosen time is
-            # open-model-link#41; the stub leaves its estimate null.
+        elif choice == "later" and isinstance(start_in_ms, int) and start_in_ms > 0:
+            # 05 §5.4: the chosen time shows as estimate.start_ms.
+            job["start_at"] = time.monotonic() + start_in_ms / 1000
             self._set_state(job, "paused", "scheduled")
         elif choice == "refuse":
             self._cancel_by(job, "user")

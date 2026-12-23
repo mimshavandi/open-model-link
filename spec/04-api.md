@@ -100,7 +100,7 @@ For streamed audio (`POST /v1/audio/speech` with `"stream": true`), the body is 
 | Field | Support |
 |---|---|
 | `model` | REQUIRED; a model id or capability id (§4.2). |
-| `messages` | REQUIRED. Roles `system`, `developer` (treated as `system`), `user`, `assistant`, `tool`. Content is a string or an array of parts: `text`, and `image_url` (data URLs only; `vision` capability required). |
+| `messages` | REQUIRED. Roles `system`, `developer` (treated as `system`), `user`, `assistant`, `tool`. Content is a string or an array of parts: `text`, and `image_url` (data URLs only; `vision` capability required). An `image_url` part sent to a capability that is not `vision` is `outside_grant`, with `oml.capability` naming the capability. |
 | `stream`, `stream_options.include_usage` | Supported. |
 | `max_completion_tokens` (and the older `max_tokens`) | Supported. |
 | `temperature`, `top_p`, `stop`, `seed`, `presence_penalty`, `frequency_penalty` | Supported; a host MAY answer `unsupported_parameter` for `presence_penalty` and `frequency_penalty` if its runtime lacks them. |

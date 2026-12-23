@@ -24,7 +24,7 @@ A conforming host:
 2. never downloads or enables a model because an app asked;
 3. shows only matching models at pairing, and never a `too_large` one;
 4. refuses unknown request fields with `unsupported_parameter` instead of ignoring them;
-5. answers `queue_busy` at once when its wait estimate exceeds `OML-Max-Wait`;
+5. answers `queue_busy` at once when its wait estimate exceeds `OML-Max-Wait`, or when it has no estimate and the work would not start at once;
 6. sends `null`, not a made-up number, when it has no wait estimate;
 7. deletes an app's results and voices when its grant ends;
 8. keeps the user's own data out of every app's reach.
@@ -37,5 +37,12 @@ A first version of a conformance test suite is in [conformance/](../conformance/
 - part of the Core and Chat profiles against a running host: the read endpoints, the error shape and types of [04-api.md §4.9](04-api.md#49-errors), grant checks, revocation, chat completions with streaming, embeddings, and requirements 4, 5 and 6 of §7.2.
 
 The suite reaches the host through a loopback test binding that a host offers only in an explicit test mode. That binding is not part of the protocol. So pairing, the check phrase, the transport, relays and the user interface are not tested, nor are requirements 1, 2, 3, 7 and 8 of §7.2, nor the Audio, Jobs and Media profiles beyond a few checks. Those remain self-declared. The suite's README lists what it covers, section by section.
+
+**Time bounds.** A test can't check a requirement with no bound. So a conformance run reads "at once" ([00-overview.md §0.6](00-overview.md#06-requirement-words)) as:
+
+- `queue_busy` within 2 seconds of the request;
+- after a grant ends, waiting requests answered `grant_revoked` within 5 seconds, and its connections closed within the same time.
+
+These are the suite's bounds, not protocol requirements. They can change without a change to the protocol.
 
 **A released or production host MUST NOT ship, enable or expose the loopback test binding or its test-mode controls (`/oml-test/v0/`).** The binding's `OML-Test-App` header is only an assertion, so anyone on the same computer could act as any app. The suite's stub host is not a host, and real apps must never be able to reach it.

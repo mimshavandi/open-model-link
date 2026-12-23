@@ -111,7 +111,7 @@ The app reads its grant with `GET /oml/v0/grant`. The schema is in [schemas/open
 
 ## 1.6 Revoking and ending a grant
 
-- **The user can revoke a grant at any time** on the host. The host MUST then, at once:
+- **The user can revoke a grant at any time** on the host. The host MUST then, at once ([00-overview.md §0.6](00-overview.md#06-requirement-words)):
   - refuse every new request from that app with `grant_revoked`;
   - answer each of the app's requests that is waiting in the queue, or running without having sent its response headers, with `grant_revoked`; a response already being streamed ends when the host closes its stream;
   - close the app's open connections;

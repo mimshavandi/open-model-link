@@ -207,6 +207,26 @@ def test_remote_image_url_is_refused(primary, primary_grant):
     assert_error(primary.post(CHAT, body), "unsupported_parameter")
 
 
+def _image_message() -> list[dict]:
+    return [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "What is this?"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}},
+            ],
+        }
+    ]
+
+
+def test_image_part_to_chat_is_outside_grant(primary, chat_cap):
+    """§4.5: an image_url part sent to a capability that is not vision is
+    outside_grant, with oml.capability naming the capability."""
+    err = assert_error(primary.post(CHAT, {"model": chat_cap, "messages": _image_message()}), "outside_grant")
+    cap = (err.get("oml") or {}).get("capability") or {}
+    assert cap.get("id") == chat_cap, f"oml.capability must name {chat_cap!r}, got {cap!r}"
+
+
 # --- invalid_request (§4.9) ---------------------------------------------------
 
 
