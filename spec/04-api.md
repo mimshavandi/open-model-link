@@ -4,7 +4,7 @@
 
 ## 4.1 Shape
 
-- Requests travel over the transport in [02-transport.md §2.6](02-transport.md#26-requests-on-the-connection): one HTTP/1.1 exchange per QUIC stream. There is no API key; the connection's authenticated app endpoint id selects the grant.
+- Requests travel over the transport in [02-transport.md §2.6](02-transport.md#26-requests-on-the-connection): one HTTP/1.1 exchange per QUIC stream. There is no API key; the connection's authenticated app endpoint id selects the grant. The one exception is the optional compatibility profile, whose plain HTTP listener takes a client key as `Authorization: Bearer` ([09-compatibility-profile.md](09-compatibility-profile.md)).
 - Bodies are JSON (`application/json`, UTF-8) unless stated. Audio uploads use `multipart/form-data`, like the OpenAI audio API.
 - Paths under `/v1/` follow the OpenAI API's shape, so developers can reuse what they know. Paths under `/oml/v0/` are OML's own.
 - **No silent ignoring.** A host MUST answer `unsupported_parameter` for a request field it does not support, rather than ignore it, except fields this document lists as "ignored". (A v0.1 placeholder; how optional fields are negotiated is open, [08-open-questions.md, Q4](08-open-questions.md#q4-versioning-and-capability-negotiation).)
@@ -29,6 +29,7 @@
 | `POST /v1/images/generations` · `POST /v1/images/edits` | `image` | §4.8 |
 | `GET /oml/v0/queue` | any | [05-jobs-and-queue.md §5.3](05-jobs-and-queue.md#53-queue-feedback) |
 | `POST /oml/v0/jobs` and `/oml/v0/jobs/...` | `long-render`, `music` | [05-jobs-and-queue.md §5.2](05-jobs-and-queue.md#52-jobs) |
+| `POST /oml/v0/compat/pair` · `GET`/`DELETE /oml/v0/compat/pair/{pairing_id}` · `POST /oml/v0/compat/pair/{pairing_id}/reveal` | – (compatibility profile's listener only, no key) | [09-compatibility-profile.md §9.4.2](09-compatibility-profile.md#942-pairing-with-a-code) |
 
 ## 4.2 Models and capabilities
 

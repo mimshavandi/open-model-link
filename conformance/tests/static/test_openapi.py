@@ -173,6 +173,16 @@ def test_spec_compat_pair_examples():
     assert_valid_component("CompatPairStarted", _find("09-compatibility-profile.md", {"pairing_id", "user_code"}))
 
 
+def test_spec_compat_pair_state_table():
+    """spec/09-compatibility-profile.md §9.4.2 poll answers match CompatPairState."""
+    text = (SPEC_DIR / "09-compatibility-profile.md").read_text(encoding="utf-8")
+    rows = re.findall(r"^\s*\| [a-z]+ \| `(\{.*\})` \|$", text, flags=re.M)
+    assert len(rows) == 4, rows
+    for row in rows:
+        body = json.loads(row.replace("omlk_…", "omlk_" + "A" * 43))
+        assert_valid_component("CompatPairState", body)
+
+
 def _error_table() -> dict[str, int]:
     text = (SPEC_DIR / "04-api.md").read_text(encoding="utf-8")
     section = text.split("## 4.9 Errors", 1)[1]
