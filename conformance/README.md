@@ -52,7 +52,7 @@ python -m pytest --host-url http://127.0.0.1:8765 --grants path/to/grants.json
 
 Without `--host-url` or `--stub`, the host checks are skipped. Skipped tests always print their reason (`-rs` is on by default).
 
-Start the host fresh before each run. The revocation tests end two grants, and they stay ended.
+Start the host fresh before each run. The revocation tests end two grants, and they stay ended. The manifest update tests change two others (`manifest` and `manifest-refuse`), and the `rate-minute` grant's limit takes a minute to clear.
 
 **Against the stub host:**
 
@@ -129,12 +129,19 @@ The grants have fixed roles; the first four are required:
 | `revoke-user` | A chat capability with a bound model. | The user revokes the grant (the `revoke` control). |
 | `jobs` (optional) | A chat capability with a bound model, and a `long-render` whose `for` names it, with `background`. A second chat capability with a bound model, and a `long-render` without `background` whose `for` names it, for the check that `options.background` is refused. Limits: small `max_queued_jobs` and `max_job_segments`, `long_jobs_window` `any_time`, `run_on_battery` `true`. | The Jobs checks ([plans/jobs.md](plans/jobs.md)). Without it they are skipped. |
 | `jobs-ask` (optional) | The same as `jobs`, with `long_jobs_window` `ask`. | Asking for each job (05 §5.4). Without it those checks are skipped. |
+| `jobs-idle` (optional) | A chat capability with a bound model and a `long-render` whose `for` names it. Limits: `long_jobs_window` `idle_only`, `run_on_battery` `true`. | A job waiting for the idle window (05 §5.4). |
+| `jobs-window` (optional) | The same, with `long_jobs_window` one daily window. | A job waiting for a daily window (05 §5.4). |
+| `jobs-battery` (optional) | The same, with `long_jobs_window` `any_time` and `run_on_battery` `false`. | Jobs held on battery power (05 §5.4). |
+| `rate-minute` (optional) | A chat capability with a bound model. Limits: `requests_per_minute` from 1 to 10. | `rate_limited` for `requests_per_minute` (05 §5.4). |
+| `rate-concurrent` (optional) | A chat capability with a bound model. Limits: `max_concurrent_requests` `1`. | `rate_limited` for `max_concurrent_requests` (05 §5.4). |
+| `manifest` (optional) | Two chat capabilities with bound models, not named by a `long-render`. | Narrowing and widening (03 §3.4). The tests change this grant. |
+| `manifest-refuse` (optional) | A chat capability with a bound model. | A refused widening (03 §3.4). The test leaves this grant unable to widen for 24 hours. |
 
 To test another host, copy `fixtures/grants.json`, replace the model ids (`echo-1`, `echo-2`, `echo-embed-1`) with models your host has, and drop the `embed` capability if it has no embeddings model. The app ids are made up; they are not real keys. The suite refuses a fixture that breaks these rules, and says why.
 
 ## Test-mode controls
 
-Two states can't be reached through the protocol: a busy queue, and the user revoking a grant on the host. A host MAY offer these controls in test mode, under `/oml-test/v0/` on the same loopback address. They are not part of the protocol, they carry no `OML-Test-App` header, and they must not exist outside test mode. Tests that need a control the host doesn't offer are skipped, with the reason.
+Some states can't be reached through the protocol: a busy queue, the user acting on the host, a job's progress, and the host's own state (power, idle time and clock, its own work). A host MAY offer these controls in test mode, under `/oml-test/v0/` on the same loopback address. They are not part of the protocol, they carry no `OML-Test-App` header, and they must not exist outside test mode. Tests that need a control the host doesn't offer are skipped, with the reason.
 
 | Request | Effect |
 |---|---|
@@ -148,6 +155,11 @@ Two states can't be reached through the protocol: a busy queue, and the user rev
 | `POST /oml-test/v0/job-user` with `{"job_id": "…", "action": "pause"}` (`resume`, `cancel`) | `204`. Act as the user pausing, resuming or cancelling the job on the host (05 §5.2.3). `404` if the job can't take that action. Listed as `job-user`. |
 | `POST /oml-test/v0/job-approval` with `{"job_id": "…", "choice": "now"}` (`later`, with `start_in_ms`; `refuse`) | `204`. Act as the person on the host answering an `ask` (05 §5.4). `404` if the job isn't waiting for approval. Listed as `job-approval`. |
 | `POST /oml-test/v0/restart` | `204` once the host accepts requests again. Restart its job runner as after a crash, keeping what it would keep across a real restart (05 §5.2.2). Listed as `restart`. |
+| `POST /oml-test/v0/job-estimate` with `{"hours": 2.5}` | `204`. From now on, the host estimates the length of each new job as that many hours, for `max_job_hours` (05 §5.4). `DELETE` returns to its own estimate. Listed as `job-estimate`. |
+| `POST /oml-test/v0/job-window` with `{"open": false}` | `204`. Act as if every `idle_only` and daily window of every grant is closed now (`true`: open now): the host is not idle and its clock is outside the windows, or the reverse (05 §5.4). `DELETE` returns to the host's real idle state and clock. Listed as `job-window`. |
+| `POST /oml-test/v0/power` with `{"on_battery": true}` | `204`. Act as if the host runs on battery power (`false`: on mains) (05 §5.4 `run_on_battery`). `DELETE` returns to its real power state. Listed as `power`. |
+| `POST /oml-test/v0/host-busy` with `{"busy": true}` | `204`. The host is busy with its own work and pauses long jobs for it (`paused_reason` `host_busy`, 05 §5.2.2) until `false` or `DELETE`. Listed as `host-busy`. |
+| `POST /oml-test/v0/manifest-consent` with `{"app_id": "<64 hex>", "choice": "approve"}` (`refuse`) | `204`. Act as the user answering that app's pending widening (03 §3.4). On approve, the user binds models as the host's approval screen would. `404` if nothing is pending. Listed as `manifest-consent`. |
 
 Revocation is tested in two ways: `revoke-self` ends its own grant with `DELETE /oml/v0/grant`, which is part of the protocol and needs no control; `revoke-user` is revoked through the `revoke` control.
 
@@ -207,7 +219,10 @@ Profiles and requirements from [spec/07-conformance.md](../spec/07-conformance.m
 | `grant_revoked` after the user revokes | Core | 01 §1.6 | Covered if the host offers the `revoke` control |
 | A request waiting in the queue is answered `grant_revoked` when the grant ends | Core | 01 §1.6 | Covered if the host offers `queue-hold`. Without it, `test_app_ends_own_grant` still ends the grant and checks the refusals, but skips this check, as `test_user_revokes_grant` does (which also needs `revoke`). |
 | `unknown_endpoint` for a path the host doesn't serve; `method_not_allowed` with an `Allow` header | Core | 04 §4.9 | Covered |
-| Error bodies: shape (`ErrorResponse`, with the details each type requires), HTTP status per type, no file paths in messages | Core | 04 §4.9 | Covered for every error the suite triggers: `invalid_request`, `unknown_endpoint`, `method_not_allowed`, `unsupported_parameter`, `outside_grant`, `capability_missing`, `queue_busy`, `payload_too_large`, `grant_revoked` |
+| Error bodies: shape (`ErrorResponse`, with the details each type requires), HTTP status per type, no file paths in messages | Core | 04 §4.9 | Covered for every error the suite triggers: `invalid_request`, `unknown_endpoint`, `method_not_allowed`, `unsupported_parameter`, `outside_grant`, `capability_missing`, `queue_busy`, `rate_limited`, `consent_required`, `payload_too_large`, `grant_revoked` |
+| Manifest updates: narrowing applies at once (200, the capability gone, then `outside_grant`); each kind of widening is `202` with a `pending_id`, shown in `pending_manifest`, with the old grant unchanged; a new widening replaces the pending one | Core | 03 §3.4 | Covered with the `manifest` role |
+| An approved widening applies, with `manifest_digest` of the approved manifest; after a refusal, a new widening is `consent_required` with `retry_after_ms` | Core | 03 §3.4, 01 §1.5 | Covered with the `manifest` and `manifest-refuse` roles and `manifest-consent` |
+| `rate_limited` with `oml.limit` for `requests_per_minute` and `max_concurrent_requests` | Chat | 05 §5.4 | Covered with the `rate-minute` and `rate-concurrent` roles; the second needs `queue-hold`. Only chat requests are sent from these apps |
 | Order of checks: a request that breaks two rules gets the first failing check's error | Chat | 04 §4.9 | Covered for pairs of the checks from the path to `unsupported_parameter`; the last needs `queue-hold` |
 | Chat completion by capability id and by model id; supported and ignored fields accepted; all roles | Chat | 04 §4.2, §4.5 | Covered |
 | `unsupported_parameter` for unknown fields and for fields named as unsupported, at every level, with `param` as the path; `null` counts as absent; the app's JSON Schemas aren't checked; `n` other than 1 | Chat | 04 §4.1, §4.5, 07 §7.2.4 | Covered; fields inside `tools` need a capability with `tool_calls` |
@@ -230,7 +245,11 @@ Profiles and requirements from [spec/07-conformance.md](../spec/07-conformance.m
 | Asking for each job: `awaiting_approval` until answered, even in the background; now runs it, later makes it `scheduled`, refuse cancels it by the user; the answer shows as a `state` event; never `awaiting_approval` without `ask` | Jobs | 05 §5.4 | Covered with the `jobs-ask` role; the answers need `job-approval`. For a later time, `estimate.start_ms` is checked to be a positive number |
 | Saved segments: after a restart, a job resumes without rendering done segments again, or is `failed` with `host_restarted`; done segments keep their results | Jobs | 05 §5.2.2 | Covered with `job-hold` and `restart` |
 | Results are chat completions; none before `done`, or for an unknown key: `job_not_found`; retention of at least 24 hours stated; delete | Jobs | 05 §5.2.4 | Covered with the `jobs` role |
-| The rest of Jobs (`max_job_hours`, windows, battery and system states), Audio and Media | Jobs, Audio, Media | 04 §4.7–4.8, 05 | Skeletons, skipped: not yet covered |
+| Over `max_job_hours` by the host's estimate: `outside_grant` with `oml.limit`; within it, accepted | Jobs | 05 §5.4 | Covered with `job-estimate` |
+| A closed `idle_only` or daily window: the job is `paused`/`scheduled`, not started, and runs once the window opens; an `any_time` job isn't held | Jobs | 05 §5.2.2, §5.4 | Covered with the `jobs-idle` and `jobs-window` roles and `job-window` |
+| On battery with `run_on_battery` `false`: a new job is `paused`/`on_battery`, and a job under way starts no further segment; both run on mains; a job with `run_on_battery` `true` runs on battery | Jobs | 05 §5.2.2, §5.4 | Covered with the `jobs-battery` role and `power`; the job under way needs `job-hold` |
+| `paused`/`host_busy` while the host pauses long jobs for its own work | Jobs | 05 §5.2.2 | Covered with `host-busy` |
+| Audio and Media | Audio, Media | 04 §4.7–4.8 | Skeletons, skipped: not yet covered |
 
 ### Not covered (self-declared)
 
@@ -246,13 +265,22 @@ Each item below is also listed as a skipped test in `tests/test_not_covered.py`.
 | 07 §7.2.2: no model download because an app asked | An absence of action; not observable over the API. |
 | 07 §7.2.7: results and voices deleted when the grant ends | Needs Audio or Jobs checks. |
 | 07 §7.2.8 and most of 06 | Host internals. |
-| Manifest updates: narrowing and widening (03 §3.4) | Not yet covered. |
-| Per-app request limits: `rate_limited` for `requests_per_minute` and `max_concurrent_requests` (05 §5.4) | Not yet covered. |
+| `options.background`: a job runs while no app is connected (05 §5.2.1) | Needs the real transport: over the loopback binding, "no app connected" is only the time between requests. |
+| Job kinds other than `chat` (05 §5.2.1) | Belong to the Audio and Media profiles, not yet covered. |
+| `paused_reason` `host_offline_resumed` (05 §5.2.2) | A host may resume an interrupted job without showing this state, so no test can require it; the stub keeps no jobs across a restart. |
 | Cancelling by closing the stream (02 §2.6) | Not observable over the loopback binding. |
 
 ## Spec questions found
 
-Where the spec text does not say what a host must do, the suite does not guess. It skips the check, or checks only what the text says. Questions found this way are filed as issues, and the suite follows the spec text until they are settled. None is open now.
+Where the spec text does not say what a host must do, the suite does not guess. It skips the check, or checks only what the text says. Questions found this way are filed as issues, and the suite follows the spec text until they are settled. These are open, found while writing the limits, window and manifest update checks; they are not yet filed:
+
+- **Short requests** (05 §5.4): which requests count toward `requests_per_minute` and `max_concurrent_requests` (model requests only, or reads such as `GET /oml/v0/queue` too), and whether the minute is sliding or fixed. The tests send only chat requests, and send enough for either kind of minute.
+- **`max_job_hours`** (05 §5.4): how a host estimates a job's length before accepting it, what it does with no estimate, and whether a job that runs past the limit is stopped. The stub accepts a job it can't estimate.
+- **`long_jobs_paused_reason`** (04 §4.3) is one value for the host, but `run_on_battery` is per app, so on battery one app's jobs may pause while another's run. Not tested.
+- **`manifest_digest` after a narrowing** (01 §1.5): the digest is of "the manifest the user approved", and the user doesn't approve a narrowing. Not tested.
+- **An unchanged manifest** is neither narrowing nor widening as 03 §3.4 is written. The stub treats it as narrowing.
+- **"Everything else is widening"** (03 §3.4) makes a change to `app.version`, `app.url` or `required` need fresh consent, which may not be intended. Not tested.
+- **Readings from the state table** the tests rest on: a job held by a closed window is `paused` with `scheduled` rather than `queued`; a job under way starts no further segment once the host goes on battery; a request waiting in the queue counts as in flight.
 
 ## Layout
 

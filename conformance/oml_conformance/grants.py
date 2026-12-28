@@ -115,7 +115,7 @@ def fixture_problems(data: Any) -> list[str]:
     for role in ("revoke-self", "revoke-user"):
         if not fx[role].bound("chat"):
             problems.append(f"{role}: needs a chat capability with at least one bound model")
-    for role in ("jobs", "jobs-ask"):
+    for role in ("jobs", "jobs-ask", "jobs-idle", "jobs-window", "jobs-battery"):
         if role not in fx.grants:
             continue
         jobs = fx[role]
@@ -124,6 +124,26 @@ def fixture_problems(data: Any) -> list[str]:
             problems.append(f"{role}: needs an approved long-render whose `for` names a chat capability with a bound model")
     if "jobs-ask" in fx.grants and fx["jobs-ask"].limits["long_jobs_window"] != "ask":
         problems.append("jobs-ask: long_jobs_window must be `ask`")
+    if "jobs-idle" in fx.grants and fx["jobs-idle"].limits["long_jobs_window"] != "idle_only":
+        problems.append("jobs-idle: long_jobs_window must be `idle_only`")
+    if "jobs-window" in fx.grants and not isinstance(fx["jobs-window"].limits["long_jobs_window"], dict):
+        problems.append("jobs-window: long_jobs_window must be one daily window")
+    for role in ("jobs-idle", "jobs-window"):
+        if role in fx.grants and not fx[role].limits["run_on_battery"]:
+            problems.append(f"{role}: run_on_battery must be true, so battery power doesn't hold its jobs")
+    if "jobs-battery" in fx.grants:
+        limits = fx["jobs-battery"].limits
+        if limits["run_on_battery"] or limits["long_jobs_window"] != "any_time":
+            problems.append("jobs-battery: run_on_battery must be false and long_jobs_window `any_time`")
+    for role in ("rate-minute", "rate-concurrent", "manifest-refuse"):
+        if role in fx.grants and not fx[role].bound("chat"):
+            problems.append(f"{role}: needs a chat capability with at least one bound model")
+    if "rate-minute" in fx.grants and not 1 <= fx["rate-minute"].limits["requests_per_minute"] <= 10:
+        problems.append("rate-minute: requests_per_minute must be from 1 to 10")
+    if "rate-concurrent" in fx.grants and fx["rate-concurrent"].limits["max_concurrent_requests"] != 1:
+        problems.append("rate-concurrent: max_concurrent_requests must be 1")
+    if "manifest" in fx.grants and len(fx["manifest"].bound("chat")) < 2:
+        problems.append("manifest: needs two chat capabilities with a bound model")
     return problems
 
 
