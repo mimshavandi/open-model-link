@@ -59,7 +59,7 @@ A host that implements the profile:
 
 **Encryption on the local network.** In the `local-network` scope a client key and everything the client sends travel over the network. A host:
 
-- SHOULD offer HTTPS on that scope, with a certificate whose SHA-256 fingerprint it shows next to the base URL, for clients that can pin it. The fingerprint is shown as 64 hexadecimal characters in groups of four, or as colon-separated byte pairs. The host keeps the same certificate (and so the same fingerprint) until the user resets it, and then shows the new fingerprint and tells the user that clients that pinned the old one must be set up again;
+- SHOULD offer HTTPS on that scope, with a certificate whose SHA-256 fingerprint it shows next to the base URL, for clients that can pin it. The fingerprint is shown as 64 hexadecimal characters in groups of four, or as colon-separated byte pairs. The host keeps the same certificate (and so the same fingerprint) until the user resets it, and then shows the new fingerprint and tells the user that clients that pinned the old one ([§9.4.2](#942-pairing-with-a-code), step 7) must be paired or set up again;
 - MAY offer plain HTTP on that scope, for clients that can't use a self-signed certificate. If it does, it MUST say plainly, when the user turns that on, that anyone on the network can read the requests and copy client keys;
 - MUST refuse over plain HTTP a key that was issued over HTTPS or for an HTTPS base URL, with `invalid_key`, and SHOULD tell the user that the key may have been read on the network and should be replaced. A key issued for plain HTTP on the network SHOULD get an expiry by default (for example 30 days), which the user can change;
 - uses plain HTTP on `loopback`, where nothing leaves the computer.
@@ -113,9 +113,9 @@ For clients written or updated to use it, such as a home automation hub with a s
    { "name": "Kitchen display", "capabilities": ["chat"], "client_commit": "n4bQgYhMfWWaL-qgxVrQFaO_TxsrC4Is0V1sFbDwCgg" }
    ```
 
-   `name` is at most 64 characters, shown as declared by the client and not verified. `capabilities` lists capability types ([03-manifest.md §3.2](03-manifest.md#32-capability-types)) it would like; the user can approve fewer. In the `local-network` scope, `client_commit` is REQUIRED: the client chooses `client_nonce`, 16 bytes from a cryptographically secure random generator, keeps it to itself for now, and sends `client_commit = SHA-256(client_nonce)`, base64url without padding. On `loopback` the client MAY leave it out.
+   `name` is at most 64 characters, shown as declared by the client and not verified. `capabilities` lists capability types ([03-manifest.md §3.2](03-manifest.md#32-capability-types)) it would like; the user can approve fewer. In the `local-network` scope, `client_commit` is REQUIRED, and the host refuses a request without it with `invalid_request`: the client chooses `client_nonce`, 16 bytes from a cryptographically secure random generator, keeps it to itself for now, and sends `client_commit = SHA-256(client_nonce)`, base64url without padding. On `loopback` the client MAY leave it out.
 
-2. **The host answers** `202 Accepted`:
+2. **The host answers** `202 Accepted`, with `Cache-Control: no-store`:
 
    ```json
    { "pairing_id": "Jm4XzQ2v9KpL0aTqR7sW1g", "user_code": "WDJB-MJHT", "host_nonce": "q3Vb0xYk1fJm8Rt2Lw9cPA", "expires_in": 600, "interval": 5 }
@@ -125,9 +125,11 @@ For clients written or updated to use it, such as a home automation hub with a s
 
    `user_code` is 8 characters from the alphabet `BCDFGHJKLMNPQRSTVWXZ` (consonants only, so no look-alike characters and no words), written as two groups of four with a hyphen. The host MUST accept it typed in either case, with or without the hyphen. It MUST be chosen by a cryptographically secure random generator, MUST differ from the codes of every other pending pairing, and MUST expire within 10 minutes.
 
-   `host_nonce` is 16 fresh bytes from a cryptographically secure random generator, base64url without padding, chosen after the host received `client_commit`. It is present when the request carried `client_commit`.
+   `host_nonce` is 16 fresh bytes from a cryptographically secure random generator, base64url without padding, chosen after the host received `client_commit`. It is present when the request carried `client_commit`; a client that sent `client_commit` and gets no `host_nonce` MUST stop the pairing.
 
-3. **The client reveals its nonce:** `POST /oml/v0/compat/pair/{pairing_id}/reveal` with `{"client_nonce": "…"}` (base64url), sent only after it has received `host_nonce`. The host MUST check that `SHA-256(client_nonce)` equals `client_commit`, and answers `204`. If it doesn't match, the host ends the pairing (`invalid_request`, and later polls answer `expired`). Until a matching reveal arrives, the host MUST NOT accept the pairing's code on its screen. A pairing on `loopback` without `client_commit` skips this step.
+   **One certificate for the whole pairing.** `cert_sha256` below is the certificate of the connection that carried `client_commit`. The client MUST check that every later request of the pairing (the reveal, every poll, and `DELETE`) presents the same certificate, and MUST stop the pairing if it doesn't. A client MUST NOT pair with a code over plain HTTP to an address that isn't loopback.
+
+3. **The client reveals its nonce:** `POST /oml/v0/compat/pair/{pairing_id}/reveal` with `{"client_nonce": "…"}` (base64url), sent only after it has received `host_nonce`. The host MUST check that `SHA-256(client_nonce)` equals `client_commit`, and answers `204`. A matching reveal is accepted once: a later reveal for the same pairing is `invalid_request` and leaves the pairing unchanged. If the first reveal doesn't match, the host ends the pairing (`invalid_request`, and later polls answer `expired`). Until a matching reveal arrives, the host MUST NOT accept the pairing's code on its screen. A pairing on `loopback` without `client_commit` skips this step.
 
 4. **The client shows the code,** as text and optionally as a QR code that holds only the code, and tells the person to enter it on the host. In the `local-network` scope it MUST also show the **check phrase**:
 
@@ -149,6 +151,8 @@ For clients written or updated to use it, such as a home automation hub with a s
    | expired | `{"state": "expired"}` |
 
    The host MUST return the key only **once**: after the first `approved` answer, the pairing is used up and further polls answer `expired`. A client that loses that answer pairs again. A key that was approved but never collected MUST be dropped when the pairing expires, and never works. The host SHOULD answer polls, reveals and deletes only from the source address that started the pairing.
+
+7. **The client pins the certificate.** After a pairing in the `local-network` scope, the client MUST pin the certificate the pairing used, and MUST NOT send the key to a connection that presents any other certificate. If the host's certificate is reset ([§9.2](#92-where-the-listener-runs)), the client pairs again.
 
 The client MAY abandon a pairing with `DELETE /oml/v0/compat/pair/{pairing_id}`. The host MUST rate-limit pairing requests, and polls and deletes for unknown `pairing_id`s, per source address, MUST hold at most a small number of pending pairings at once (its choice), and MUST NOT log user codes or nonces.
 
@@ -252,7 +256,7 @@ This profile adds these rows to the threat model ([06-security-and-privacy.md §
 | A web page in the user's browser | Send requests to the listener from inside the network | `Host` checks, port included, against DNS rebinding; requests with `Origin` refused unless an exact origin is allowed for the key they carry, never without a key; no CORS or private-network headers for other origins (§9.2) |
 | Someone on the network flooding pairing requests | Fill the host's list, get a request approved by mistake | Pairing served only while the user's pairing screen is open; codes typed on the host, never chosen from a list; pending pairings capped; rate limits (§9.4.2) |
 | Someone on the network polling for keys | Collect a key the user approved for another device | `pairing_id` is a 128-bit secret; polls for unknown ids rate-limited; an uncollected key is dropped at expiry (§9.4.2) |
-| Someone in the middle of the network path during pairing | Relay the request and code, and receive the key | Pairing with a code only over HTTPS on the network; a check phrase from the host's certificate and a committed nonce from each side, which no one in the middle can force to match; the host tells the user to refuse when the device shows a different phrase or none; the source address shown (§9.4.2) |
+| Someone in the middle of the network path during pairing | Relay the request and code, and receive the key | Pairing with a code only over HTTPS on the network; a check phrase from the host's certificate and a committed nonce from each side, which no one in the middle can force to match, over one certificate for the whole pairing, which the client then pins; the host tells the user to refuse when the device shows a different phrase or none; the source address shown (§9.4.2) |
 | A client using Ollama's resource options | Keep models loaded, push out other grants' models | Those options stay inside the host's policy and the grant's limits (§9.6.2) |
 | Another user's program on the same computer, after the host stops | Bind the freed port and collect the keys and prompts clients send | A port chosen at random rather than a well-known one; keys revocable; this risk is why the host shows when each key was last used (§9.2, §9.5) |
 | Another program on the same computer | Use the loopback listener | A key on every request unless the user turned keyless loopback on, which the host shows, with who can then use it; keyless requests share no caches and can't end the grant (§9.5) |
@@ -262,7 +266,7 @@ This profile adds these rows to the threat model ([06-security-and-privacy.md §
 
 A host that implements this profile lists `compatibility` in `GET /oml/v0/host` ([07-conformance.md §7.1](07-conformance.md#71-profiles)). It MUST implement [§9.2](#92-where-the-listener-runs)–[§9.7](#97-errors), the `loopback` scope, adding a client on the host ([§9.4.1](#941-adding-a-client-on-the-host)), and the endpoints of §9.6.1 for each capability profile it implements. The `local-network` scope, pairing with a code and the Ollama-compatible subset are OPTIONAL; if a host offers one, it follows its section.
 
-**Test mode.** For the conformance suite, a host in its explicit test mode ([07-conformance.md §7.3](07-conformance.md#73-test-suite)) MAY offer controls under `/oml-test/v0/compat/` that act as the user on the host: turning the listener and keyless loopback on and off, adding a client, opening and closing the pairing screen, typing a code and approving or refusing, and revoking a key. A released host MUST NOT expose them.
+**Test mode.** For the conformance suite, a host in its explicit test mode ([07-conformance.md §7.3](07-conformance.md#73-test-suite)) MAY offer controls under `/oml-test/v0/compat/` that act as the user on the host: turning the listener and keyless loopback on and off, adding a client, opening and closing the pairing screen, typing a code and approving or refusing, and revoking a key. They are served only on the loopback test binding, never on the listener's network addresses, and a released host MUST NOT expose them.
 
 Test checklist (not yet in the conformance suite):
 
@@ -274,7 +278,7 @@ Test checklist (not yet in the conformance suite):
 6. `DELETE /oml/v0/grant` with a key ends that key; without a key it is `outside_grant`.
 7. `Host` header variants (another port, another name, `localhost` on `local-network`) are refused. A request with an `Origin` header and no key is refused; a preflight from an origin no key allows gets no CORS headers.
 8. `/oml/v0/pair`, `/oml/v0/jobs`, `/oml/v0/voices`, `/oml/v0/grant/manifest`, `/api/show` and Ollama's model management paths answer `unknown_endpoint`.
-9. Pairing with a code: `POST /oml/v0/compat/pair` answers `unknown_endpoint` while the pairing screen is closed; `user_code` has the stated format and is unique among pending pairings; `pairing_id` has at least 128 bits; a reveal that doesn't match the commitment ends the pairing; the code isn't accepted before the reveal; polls faster than `interval` are `rate_limited`; the key is returned once, with `Cache-Control: no-store`; a used or expired pairing answers `expired`; an approved key that was never collected doesn't work after expiry.
+9. Pairing with a code: `POST /oml/v0/compat/pair` answers `unknown_endpoint` while the pairing screen is closed; `user_code` has the stated format and is unique among pending pairings; `pairing_id` has at least 128 bits; a network pairing without `client_commit` is `invalid_request`; a reveal that doesn't match the commitment ends the pairing, and a second reveal is refused without changing it; the code isn't accepted before the reveal; polls faster than `interval` are `rate_limited`; the 202 and the key are sent with `Cache-Control: no-store`; the key is returned once; a used or expired pairing answers `expired`; an approved key that was never collected doesn't work after expiry.
 10. Requests with a valid key keep working while another program's failed attempts are being slowed.
 11. Ollama subset: `/api/chat` streams NDJSON ending with `"done": true`, `"stream": false` returns one object, and errors carry `oml.type`.
 12. Chat with streaming through `/v1/chat/completions` matches the Chat profile's checks.

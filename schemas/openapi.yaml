@@ -570,6 +570,8 @@ paths:
       responses:
         '202':
           description: Show the user code; reveal client_nonce next when host_nonce is present.
+          headers:
+            Cache-Control: { schema: { const: no-store } }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/CompatPairStarted' }
@@ -620,7 +622,7 @@ components:
       type: http
       scheme: bearer
       bearerFormat: omlk_ followed by 43 base64url characters
-      description: Only on the compatibility profile's listener (spec/09-compatibility-profile.md §9.3). Over the OML transport there is no key.
+      description: Only on the compatibility profile's listener (spec/09-compatibility-profile.md §9.3), where it applies to every operation except the /oml/v0/compat/pair paths, which declare security as empty. Over the OML transport there is no key, so the top-level security list is not set.
   parameters:
     Priority:
       name: OML-Priority
@@ -719,6 +721,7 @@ components:
           items:
             type: object
             required: [id, type, models]
+            additionalProperties: false
             properties:
               id: { type: string }
               type: { type: string }
