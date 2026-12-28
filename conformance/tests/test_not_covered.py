@@ -27,6 +27,7 @@ NOT_COVERED = [
     ("spec/03 §3.4: manifest updates, narrowing and widening (POST /oml/v0/grant/manifest)", "not yet covered"),
     ("spec/05 §5.4: per-app limits rate_limited and queue_full", "not yet covered"),
     ("spec/02 §2.6: cancelling a request by closing its stream stops the work", "not observable over the loopback binding"),
+    ("spec/09: the compatibility profile (optional): listener, client keys, pairing with a code, Ollama subset", "not yet covered; see the checklist in spec/09 §9.9"),
 ]
 
 

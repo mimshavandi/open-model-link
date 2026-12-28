@@ -168,6 +168,7 @@ Errors use the OpenAI error shape, with OML details in `oml`:
 | `pairing_failed` | 401 | Wrong proof, or an expired or cancelled offer. (A refusal or timeout after the proof is accepted is a pairing state, not an error: [01-pairing.md §1.3](01-pairing.md#13-the-pairing-exchange), step 7.) | |
 | `offer_used` | 409 | Another device already used this offer. | |
 | `grant_revoked` | 401 | The grant has ended. Pair again with a fresh offer. | |
+| `invalid_key` | 401 | Only on the compatibility profile's listener: no client key, or one the host doesn't accept ([09-compatibility-profile.md §9.7](09-compatibility-profile.md#97-errors)). | |
 | `outside_grant` | 403 | The request is outside the approved manifest or bound models, or over a job size limit. | `capability` where the refusal concerns one capability; `param` names the field where it concerns a field; `limit` where it concerns a limit ([05-jobs-and-queue.md §5.4](05-jobs-and-queue.md#54-per-app-limits)) |
 | `consent_required` | 403 | The host needs consent it doesn't have: consent evidence for a voice, or a widening asked again within 24 hours of a refusal. | `retry_after_ms` where it applies |
 | `capability_missing` | 404 | No approved model can serve this capability. | `capability`; `host_link` where the host has one |
@@ -195,6 +196,6 @@ A path the host serves for a capability the grant doesn't include (for example `
 7. `rate_limited`: a per-app request limit ([05-jobs-and-queue.md §5.4](05-jobs-and-queue.md#54-per-app-limits));
 8. `model_unavailable`, then `queue_full`, then `queue_busy`: whether the work can be queued now ([05-jobs-and-queue.md §5.1](05-jobs-and-queue.md#51-every-request-is-queued)).
 
-`grant_revoked` comes before all of these: it depends only on the connection ([02-transport.md §2.6](02-transport.md#26-requests-on-the-connection)).
+`grant_revoked` comes before all of these: it depends only on the connection ([02-transport.md §2.6](02-transport.md#26-requests-on-the-connection)). On the compatibility profile's listener, `invalid_key` comes first of all ([09-compatibility-profile.md §9.7](09-compatibility-profile.md#97-errors)).
 
 `Retry-After` (seconds) accompanies `rate_limited`, `queue_full` and `model_unavailable` where the host can estimate it. A host MUST NOT put the user's data, other apps' data, or file paths into error messages.

@@ -18,6 +18,8 @@ Discussion: [issue #3](https://github.com/mimshavandi/open-model-link/issues/3).
 
 Some simple clients (scripts, embedded devices, environments without QUIC or UDP) can't use iroh. v0.1 has no other binding ([02-transport.md §2.6](02-transport.md#26-requests-on-the-connection)).
 
+The optional compatibility profile ([09-compatibility-profile.md](09-compatibility-profile.md)) answers this for existing programs only, with revocable bearer keys and HTTPS where the client can pin the host's certificate. It does not settle the question for apps.
+
 Open: should hosts be allowed, or required, to offer the same API over HTTPS on the local network, and if so, how does the client authenticate? Options include mutual TLS with the pairing keys, a pinned self-signed host certificate plus a request signature with the app's key, or a bearer token issued at pairing (simplest for clients, but it can be copied and replayed).
 
 ### Q4. Versioning and capability negotiation

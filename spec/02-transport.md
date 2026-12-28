@@ -62,7 +62,7 @@ The authenticated app endpoint id of the connection is the only credential. Afte
 - answers an endpoint id whose grant has ended with `grant_revoked`, then closes the connection, for as long as it keeps that endpoint id ([01-pairing.md §1.6](01-pairing.md#16-revoking-and-ending-a-grant): at least 24 hours, at most 30 days);
 - closes any other connection at once, without an answer.
 
-In v0.1 there is no other binding. Whether a plain HTTPS binding on the local network should also be allowed, for clients that can't run QUIC, is open ([08-open-questions.md, Q2](08-open-questions.md#q2-plain-https-on-the-local-network)).
+In v0.1 there is no other binding for apps. The optional compatibility profile serves a subset of the API over plain HTTP to existing programs, with client keys ([09-compatibility-profile.md](09-compatibility-profile.md)). Whether a plain HTTPS binding on the local network should also be allowed for apps, for clients that can't run QUIC, is open ([08-open-questions.md, Q2](08-open-questions.md#q2-plain-https-on-the-local-network)).
 
 ## 2.7 Using existing HTTP clients
 

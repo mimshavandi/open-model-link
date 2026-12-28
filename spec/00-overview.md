@@ -45,7 +45,7 @@ One host serves many apps. One app may pair with several hosts; each pairing is 
 
 ## 0.4 What OML is not
 
-- **Not an account system.** There are no user accounts or passwords, and v0.1 uses no bearer tokens.
+- **Not an account system.** There are no user accounts or passwords. Apps use no bearer tokens; only the optional compatibility profile issues revocable per-program keys, for programs that can't run the transport ([09-compatibility-profile.md](09-compatibility-profile.md)).
 - **Not device sync.** A paired app never joins the user's own device group in the host, and never receives the user's chats, memory, files, settings or keys. It receives only answers to its own requests.
 - **Not a model store.** A host never downloads a model because an app asked for one ([03-manifest.md §3.6](03-manifest.md#36-a-missing-capability)).
 - **Not a business model.** The spec has no pricing or terms of service. Who runs a relay, and on what terms, is each implementation's business.
@@ -73,6 +73,7 @@ One host serves many apps. One app may pair with several hosts; each pairing is 
 5. **Jobs and queue** ([05](05-jobs-and-queue.md)) say what an app sees when the host is busy or the work is long.
 6. **Security and privacy** ([06](06-security-and-privacy.md)) collects the threat model and the rules that follow from it.
 7. **Conformance** ([07](07-conformance.md)) says what an implementation must do to claim support.
+8. **The compatibility profile** ([09](09-compatibility-profile.md)), optional, lets existing programs that speak an OpenAI- or Ollama-compatible HTTP API use the host, with a key the user issues and can revoke.
 
 ## 0.6 Requirement words
 

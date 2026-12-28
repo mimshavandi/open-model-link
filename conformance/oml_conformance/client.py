@@ -23,6 +23,7 @@ ERROR_STATUS = {
     "pairing_failed": 401,
     "offer_used": 409,
     "grant_revoked": 401,
+    "invalid_key": 401,
     "outside_grant": 403,
     "consent_required": 403,
     "capability_missing": 404,

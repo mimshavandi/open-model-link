@@ -37,7 +37,7 @@
 
 - A grant is checked on **every** request: the capability, the bound model, the limits, and that the grant is live.
 - Revocation takes effect at once and deletes what the app left on the host ([01-pairing.md §1.6](01-pairing.md#16-revoking-and-ending-a-grant)).
-- A grant has no bearer token. It is tied to the app's endpoint key, which is stored device-only and kept out of backups ([01-pairing.md §1.1](01-pairing.md#11-keys)). Someone who extracts that key from a device can act as that app until the user revokes the grant.
+- An app's grant has no bearer token. (A client grant in the optional compatibility profile does, with its own rules: [09-compatibility-profile.md §9.3](09-compatibility-profile.md#93-client-keys), [§9.8](09-compatibility-profile.md#98-security-notes).) It is tied to the app's endpoint key, which is stored device-only and kept out of backups ([01-pairing.md §1.1](01-pairing.md#11-keys)). Someone who extracts that key from a device can act as that app until the user revokes the grant.
 - Manifest widening needs consent, is limited to one pending request, and has a cooldown after a refusal ([03-manifest.md §3.4](03-manifest.md#34-the-manifest-bounds-the-grant)).
 - A host SHOULD show, per app, its activity: when it last connected, how many requests and jobs it ran, and on which models. It SHOULD NOT show request content in that activity by default.
 

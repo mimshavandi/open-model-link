@@ -189,7 +189,7 @@ Profiles and requirements from [spec/07-conformance.md](../spec/07-conformance.m
 | The manifest example in the spec passes every check | 03 §3.1 |
 | `openapi.yaml` parses as OpenAPI 3.1; component schemas are valid JSON Schema 2020-12; every `$ref` resolves; every operation has an `operationId` and an error response | 04 |
 | Schema examples in `openapi.yaml` validate | – |
-| JSON examples in the spec text match the schemas: capabilities (04 §4.2), error (04 §4.9), job request (05 §5.2.1), job (05 §5.2.2), queue (05 §5.3) | 04, 05 |
+| JSON examples in the spec text match the schemas: capabilities (04 §4.2), error (04 §4.9), job request (05 §5.2.1), job (05 §5.2.2), queue (05 §5.3), client grant and pairing with a code (09 §9.4.2, §9.5) | 04, 05, 09 |
 | `ErrorBody.type` lists exactly the error types of the §4.9 table | 04 §4.9 |
 
 ### Host checks (`tests/host/`)
@@ -249,6 +249,7 @@ Each item below is also listed as a skipped test in `tests/test_not_covered.py`.
 | Manifest updates: narrowing and widening (03 §3.4) | Not yet covered. |
 | Per-app request limits: `rate_limited` for `requests_per_minute` and `max_concurrent_requests` (05 §5.4) | Not yet covered. |
 | Cancelling by closing the stream (02 §2.6) | Not observable over the loopback binding. |
+| The compatibility profile, optional (09) | Not yet covered; 09 §9.9 lists the checks. |
 
 ## Spec questions found
 
