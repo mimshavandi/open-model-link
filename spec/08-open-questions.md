@@ -32,6 +32,62 @@ Open:
 - How are new capability types and constraints added without breaking older hosts and apps: a registry, namespaced extensions (for example `x-vendor-…`), or revisions of this specification only?
 - How does a host say which optional fields of a capability it supports, beyond the profile list?
 
+#### Proposal (for discussion, not decided)
+
+> This is a proposed answer, put forward for comments in issue #5. It changes no other chapter. If it is accepted, its rules move into [02-transport.md](02-transport.md), [03-manifest.md](03-manifest.md), [04-api.md](04-api.md), [07-conformance.md](07-conformance.md) and the schemas.
+
+**Summary.** The issue's leaning, made precise: `MAJOR.MINOR` versions; ALPN carries the major version only; host information lists the minor version and, per capability, the optional fields the host supports; vendor extensions use an `x-` prefix and follow the existing "no silent ignoring" rule rather than being ignored.
+
+**1. Numbering.**
+
+- A version is `MAJOR.MINOR`. From 1.0, a minor version only adds; anything that breaks needs a new major version.
+- **Breaking:** removing or renaming an endpoint, field, capability type, constraint or error type; changing what a value means; making something optional required; adding a requirement that existing apps or hosts would fail.
+- **Not breaking:** adding an optional request field, a response field, an endpoint, a capability type, a constraint, an error type, a profile, or a `paused_reason`. To keep these safe, every app MUST ignore response fields it doesn't know, and MUST handle an error `type` it doesn't know by its HTTP status.
+- **Drafts.** Before 1.0, every `0.N` draft may break the one before. That is why drafts are named by their whole number below.
+
+**2. Agreeing on a version.**
+
+- **ALPN carries the major version:** `oml/1`, `oml/2`. Before 1.0 it carries the whole draft number, `oml/0.1`, `oml/0.2`, since each draft may break. An app offers every ALPN it speaks, most preferred first; QUIC picks one, and a connection with no common ALPN fails before any request.
+- **Paths follow the major version:** `/oml/v1/…` from 1.0 (`/oml/v0/…` for all drafts). The OpenAI-compatible `/v1/…` paths keep their names: they follow the OpenAI API's shape, not OML's version.
+- **Host information gives the minor version:** `GET /oml/v1/host` lists `versions`, for example `["1.3"]`, one entry per major version it speaks. A host that implements `1.3` implements every earlier `1.x`.
+- **The manifest gives the oldest minor version it needs:** `"oml": "1.2"`. A host on an older minor version of the same major treats what it doesn't know as below.
+- No separate handshake request: ALPN and host information are enough, and add no round trip.
+
+**3. Which optional parts a host supports.**
+
+Host information gains `features`, per capability type, listing the optional constraints and request fields the host supports:
+
+```json
+{
+  "features": {
+    "chat": { "constraints": ["tool_calls", "json_output", "min_context_tokens"], "request_fields": ["seed", "stop", "parallel_tool_calls"] },
+    "embeddings": { "constraints": ["min_input_tokens"], "request_fields": ["dimensions"] }
+  }
+}
+```
+
+- An app SHOULD read `features` before sending an optional field, instead of learning from `unsupported_parameter`.
+- `unsupported_parameter` stays the answer to a field the host doesn't support ([04-api.md §4.1](04-api.md#41-shape)), so `features` is a convenience, never a reason to ignore a field.
+- `features` lists what the host's code supports. What a grant allows is still in `GET /oml/v1/grant` and `GET /oml/v1/capabilities`.
+
+**4. Extensions.**
+
+- **Names.** Vendor extensions are named `x-<vendor>-<name>`: capability types, constraints, request and response fields, and `paused_reason` values. Extension endpoints live under `/oml/x/<vendor>/…`. `<vendor>` is lowercase letters and digits, and a vendor SHOULD add it to a plain list in this repository so that two vendors don't pick the same one. The list is first come, first served, not an approval.
+- **No silent ignoring still holds.** An extension a host doesn't know is treated like anything else it doesn't know:
+  - in a request: `unsupported_parameter` ([04-api.md §4.1](04-api.md#41-shape));
+  - in a manifest, as a capability type: the rule of [03-manifest.md §3.2](03-manifest.md#32-capability-types) (rejected if `required`, otherwise left out and shown on the approval screen);
+  - in a manifest, as a constraint: the capability is treated as one the host can't meet, by the same rule, since a constraint narrows what the app needs;
+  - in a response: apps ignore it (§1).
+- **Promotion.** Once two independent implementations use an extension in the same way, it MAY be added to the specification in a minor version, without the `x-` prefix. For the rest of that major version, a host that supported the `x-` name SHOULD accept both names.
+
+**5. What else would change.** The ALPN text in 02 §2.1; `/oml/v1/` paths at 1.0; the meaning of `"oml"` in the manifest; `versions` and `features` in host information and the schemas; the response and error rules of §1 in 04; a check in the conformance suite that a host's `features` match what it accepts.
+
+**Questions for comment.**
+
+- Should ALPN carry only the major version from 1.0, so that a minor upgrade never changes the connection, or also the minor version, so that a mismatch fails earlier?
+- Is a plain vendor list in this repository enough to avoid clashes, or should vendors use a domain name (`x-example.com-…`)?
+- Should `features` also list optional response fields, or only what an app can send?
+
 ### Q5. Telling an app that a job has finished
 
 Discussion: [issue #6](https://github.com/mimshavandi/open-model-link/issues/6).
