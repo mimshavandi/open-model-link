@@ -13,6 +13,7 @@ An implementation claims one role (host or app) and one or more profiles.
 | **Audio** | At least one of `speech-to-text`, `text-to-speech`, `voice-clone` per [04-api.md §4.7](04-api.md#47-audio). | |
 | **Jobs** | `long-render` per [05-jobs-and-queue.md](05-jobs-and-queue.md): segments saved before `done`, cancel, events, results with stated retention, estimates marked `measured` or `rough` (`null` when unknown), per-app limits. | Tolerate disconnects and fetch results later; handle `paused` states. |
 | **Media** | `image` and/or `music`. | |
+| **Compatibility** (optional) | A plain HTTP listener for existing programs, with client keys issued on the host, listed and revocable, per [09-compatibility-profile.md](09-compatibility-profile.md). | – (clients are existing programs, not apps) |
 
 A host lists the profiles it implements in `GET /oml/v0/host`.
 

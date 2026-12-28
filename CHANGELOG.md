@@ -32,4 +32,8 @@ Proposed clarifications before release:
 - only a `done` segment has a result; for another segment or an unknown key the host answers `job_not_found` (05 §5.2.4, 04 §4.9).
 - `options.background` when the grant's `long-render` doesn't allow it is `outside_grant` (05 §5.2.1).
 
+Proposed addition before release:
+
+- an optional compatibility profile (09): a plain HTTP listener for existing programs that speak an OpenAI-compatible API (and, optionally, an Ollama-compatible subset), on the same computer and, where the host offers it, the local network, never the internet. Per-program client keys are issued on the host (added there, or paired with a code entered on the host), sent as `Authorization: Bearer`, stored hashed, listed and revocable at once. Client grants follow the rules of app grants. New error type `invalid_key` (04 §4.9), profile `compatibility` (07 §7.1), and `ClientGrant`, `CompatPairRequest`, `CompatPairStarted` and `CompatPairState` in the OpenAPI file. Q2 notes that this answers plain HTTP for existing programs only.
+
 Editorial changes before release: the README and overview define OML as a protocol that connects phones and other devices to inference engines over Wi-Fi or the internet; examples use chat and embeddings; open question Q3 is grouped as capability-specific (audio profile), keeping its number.

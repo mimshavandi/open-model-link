@@ -37,8 +37,9 @@ Open Model Link is a protocol that **connects phones and other devices to infere
 | API | An OpenAI-compatible chat subset and embeddings, capability discovery with each model's fit for your machine, speech, images and jobs. | [04-api](spec/04-api.md) |
 | Jobs and queue | Long work split into saved segments, with progress, cancel and results. Queue position, wait estimates (or none, when the host can't tell), per-app limits, typed errors. | [05-jobs-and-queue](spec/05-jobs-and-queue.md) |
 | Security and privacy | Threat model, and what a host may and may not do with an app's data. | [06-security-and-privacy](spec/06-security-and-privacy.md) |
-| Conformance | Profiles: Core, Chat, Audio, Jobs, Media. | [07-conformance](spec/07-conformance.md) |
+| Conformance | Profiles: Core, Chat, Audio, Jobs, Media, and the optional Compatibility profile. | [07-conformance](spec/07-conformance.md) |
 | Open questions | Six open questions, each with its own issue: relay discovery away from home, plain HTTPS on the local network, versioning, job notifications and verifying app developers, plus one capability-specific question on the audio profile. | [08-open-questions](spec/08-open-questions.md) |
+| Compatibility profile | Optional. Existing programs that speak an OpenAI- or Ollama-compatible HTTP API use the host with a key you issue on it, list and revoke. On the same computer, and on the local network where the host offers it; never exposed to the internet. | [09-compatibility-profile](spec/09-compatibility-profile.md) |
 
 Machine-readable: [schemas/manifest.schema.json](schemas/manifest.schema.json) (JSON Schema 2020-12) and [schemas/openapi.yaml](schemas/openapi.yaml) (OpenAPI 3.1).
 
