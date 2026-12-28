@@ -674,7 +674,7 @@ components:
       required: [pairing_id, user_code, expires_in, interval]
       additionalProperties: false
       properties:
-        pairing_id: { type: string }
+        pairing_id: { type: string, pattern: '^[A-Za-z0-9_-]{22,}$', description: At least 128 random bits, base64url; a secret. }
         user_code: { type: string, pattern: '^[BCDFGHJKLMNPQRSTVWXZ]{4}-[BCDFGHJKLMNPQRSTVWXZ]{4}$' }
         expires_in: { type: integer, minimum: 1, maximum: 600 }
         interval: { type: integer, minimum: 1 }

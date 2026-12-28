@@ -69,7 +69,7 @@ Voices are biometric-like data. In v0.1:
 
 ## 6.8 Network exposure and tracking
 
-- Hosts accept OML requests only from endpoint ids with a live grant, or for pairing while an offer or pending request is live ([02-transport.md §2.6](02-transport.md#26-requests-on-the-connection)).
+- Hosts accept OML requests only from endpoint ids with a live grant, or for pairing while an offer or pending request is live ([02-transport.md §2.6](02-transport.md#26-requests-on-the-connection)). The optional compatibility profile's listener follows the same idea: pairing with a code only while the user's pairing screen is open, and every other request with a client key ([09-compatibility-profile.md §9.2–9.4](09-compatibility-profile.md#92-where-the-listener-runs)).
 - Neither role uses relays, outside address lookup or router port mapping unless the user chose them ([02-transport.md §2.5](02-transport.md#25-rules-on-outside-services-for-both-roles)).
 - No 0-RTT application data ([02-transport.md §2.1](02-transport.md#21-iroh-over-quic)).
 - **Tracking.** An endpoint id is a stable identifier. Apps SHOULD use a fresh key per host, so that hosts and relays can't link one install across hosts. A host's announcements carry its id on every network it joins; a host MAY leave announcements off on networks the user hasn't chosen ([02-transport.md §2.3](02-transport.md#23-finding-the-host)), and SHOULD let the user turn them off.
