@@ -75,6 +75,16 @@ class TestControls:
         )
         assert status == 204, f"queue-hold control failed: HTTP {status} {body[:200]!r}"
 
+    def held_requests(self) -> int | None:
+        """How many app requests wait behind the hold, or None if the host
+        doesn't report it (GET on the queue-hold control is optional)."""
+        status, body = self._call("GET", "/queue-hold")
+        if status != 200:
+            return None
+        held = json.loads(body).get("held")
+        assert isinstance(held, int) and not isinstance(held, bool), f"queue-hold GET must give an integer `held`, got {body[:200]!r}"
+        return held
+
     def release_queue(self) -> None:
         status, body = self._call("DELETE", "/queue-hold")
         assert status == 204, f"queue-hold release failed: HTTP {status} {body[:200]!r}"

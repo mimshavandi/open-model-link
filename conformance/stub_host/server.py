@@ -364,6 +364,10 @@ class Handler(BaseHTTPRequestHandler):
                 st.hold_position = int(body.get("position", 1))
                 st.cond.notify_all()
             self._send_empty(204)
+        elif method == "GET" and path == "/oml-test/v0/queue-hold":
+            with st.cond:
+                held = sum(len(items) for items in st.queue.values()) if st.hold_active else 0
+            self._send_json(200, {"held": held})
         elif method == "DELETE" and path == "/oml-test/v0/queue-hold":
             self._read_body()
             with st.cond:

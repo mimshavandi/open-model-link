@@ -67,15 +67,33 @@ def test_max_concurrent_requests(grant_fixture, client_for, controls, held_queue
     g, client, cap = _role(grant_fixture, client_for, "rate-concurrent")
     assert g.limits["max_concurrent_requests"] == 1
     held_queue(60000)
+    if controls.held_requests() is None:
+        pytest.skip("host doesn't report held requests (GET /oml-test/v0/queue-hold), so the test can't tell when the first request is in flight")
     first = Background(lambda: client.post(CHAT, chat_body(cap), timeout=30))
-    # Let it reach the host. Polling GET /oml/v0/queue would send a second
-    # request from this app, and the spec doesn't say whether it counts.
-    time.sleep(1.0)
+    # Wait until the host holds it. The control is asked, not GET /oml/v0/queue,
+    # which would send a second request from this app (the spec doesn't say
+    # whether reads count as short requests).
+    _wait_for(lambda: controls.held_requests() == 1, 10, "the first request never reached the held queue")
     assert not first.join(0), "the first request should wait in the held queue"
     _check_limit_error(client.post(CHAT, chat_body(cap), timeout=10), "max_concurrent_requests")
     controls.release_queue()
     assert first.join(10), "the first request did not finish after the queue was released"
     assert first.error is None, repr(first.error)
     assert first.result.status == 200, f"the request in flight is answered as usual: {first.result.describe()}"
-    r = client.post(CHAT, chat_body(cap))
+    # The host may count the first request as in flight until just after its
+    # response is written, so allow it a moment to drop.
+    deadline = time.monotonic() + 2.0
+    while True:
+        r = client.post(CHAT, chat_body(cap))
+        if r.status == 200 or time.monotonic() >= deadline:
+            break
+        _check_limit_error(r, "max_concurrent_requests")
+        time.sleep(0.05)
     assert r.status == 200, f"with nothing in flight, the limit no longer applies: {r.describe()}"
+
+
+def _wait_for(cond, seconds: float, message: str) -> None:
+    deadline = time.monotonic() + seconds
+    while not cond():
+        assert time.monotonic() < deadline, message
+        time.sleep(0.02)
