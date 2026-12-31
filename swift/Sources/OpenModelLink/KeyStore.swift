@@ -72,7 +72,8 @@ public struct KeyStore: Sendable {
     }
 
     /// Removes every key stored under `service`, whatever host it was for. Removing none is
-    /// not an error.
+    /// not an error. No access group is named, so this removes them in every keychain access
+    /// group the app can reach, including ones it shares with its extensions.
     public static func deleteAll(service: String) throws {
         let all: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,

@@ -310,6 +310,10 @@ public actor PairedHosts {
         }
         for answer in answers.values { answer.cancel() }
         for hostId in Array(open.keys) { await drop(hostId) }
+        // A pairing may have begun while this waited for the connections to close.
+        guard pairing == nil else {
+            throw HostError(code: "invalid_input", message: "A pairing is running.")
+        }
         try KeyStore.deleteAll(service: keychainService)
         if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
     }
@@ -348,8 +352,7 @@ public actor PairedHosts {
                     bodyJson: bodyJson, maxWaitMs: maxWaitMs, maxTotalMs: maxTotalMs)
                 answers[hostId] = answer
                 if stopped.contains(hostId) { answer.cancel() }
-                let outcome = try await read(
-                    answer, from: hostId, onDelta: onDelta, onWaiting: onWaiting, mayConnectAgain: mayConnectAgain)
+                let outcome = await read(answer, from: hostId, onDelta: onDelta, onWaiting: onWaiting)
                 if outcome.text.isEmpty, let problem = outcome.problem, problem.code != "cancelled" {
                     throw problem
                 }
@@ -381,14 +384,11 @@ public actor PairedHosts {
     private func read(
         _ answer: ChatAnswer, from hostId: String,
         onDelta: @Sendable (String, String) -> Void,
-        onWaiting: @Sendable (UInt64?, UInt64?) -> Void,
-        mayConnectAgain: Bool
-    ) async throws -> ChatOutcome {
+        onWaiting: @Sendable (UInt64?, UInt64?) -> Void
+    ) async -> ChatOutcome {
         var outcome = ChatOutcome(text: "", complete: false, timings: answer.timings())
-        var received = false
         do {
             while let event = try await answer.next() {
-                received = true
                 switch event {
                 case let .waiting(position, estimatedWaitMs):
                     onWaiting(position, estimatedWaitMs)
@@ -409,12 +409,6 @@ public actor PairedHosts {
             }
             outcome.complete = true
             try? touch(hostId)
-        } catch OmlError.ConnectionLost where mayConnectAgain && !received,
-            OmlError.ClosedByHost where mayConnectAgain && !received
-        {
-            // The kept connection was over before anything of the answer came: nothing was
-            // received, so the caller sends the request once more on a new connection.
-            throw OmlError.ConnectionLost
         } catch {
             // What arrived stays. After Stop the connection is still good; after anything
             // else the next request starts with a new one.

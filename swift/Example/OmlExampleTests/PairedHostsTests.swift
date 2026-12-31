@@ -264,6 +264,8 @@ final class PairedHostsTests: XCTestCase {
 
 extension PairedHostsTests {
     /// A kept connection that the host's restart ended, and an answer cut off by the model.
+    /// The request is sent again only when sending it failed; once the host has the request it
+    /// is never sent twice, since the host may already be working on it.
     func testSendsAgainOnANewConnectionAfterTheHostRestartedAndKeepsAPartAnswer() async throws {
         guard let offerText = ProcessInfo.processInfo.environment["OML_OFFER_RECONNECT"] else {
             throw XCTSkip("No host: run this through run-in-simulator.py")
