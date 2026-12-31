@@ -10,6 +10,7 @@ use oml_proto::pairing::{CheckPhrase, ManifestDigest, format_nonce, verify_proof
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::chat::{self, ChatPlan, EmbeddingsPlan};
 use crate::models::{Match, Model, meets, not_understood};
 use crate::time::rfc3339;
 
@@ -66,6 +67,85 @@ pub struct HostConfig {
     pub models: Vec<Model>,
     /// The largest request body the host reads.
     pub max_request_bytes: usize,
+    /// Whether the host serves the Chat profile: chat and embeddings (04 §4.5, §4.6). The
+    /// program that says yes gives
+    /// the server a [`crate::Backend`].
+    pub serves_chat: bool,
+    /// How many requests the model server runs at once. The rest wait in the queue.
+    pub chat_slots: usize,
+}
+
+/// What a request's headers ask of the queue (04 §4.4, 05 §5.1).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RequestOptions {
+    /// `OML-Max-Wait`, in milliseconds.
+    pub max_wait_ms: Option<u64>,
+    /// The request has an `OML-Max-Wait` that is not a number of milliseconds.
+    pub max_wait_unreadable: bool,
+    /// `OML-Queue-Events: 1`.
+    pub queue_events: bool,
+}
+
+impl RequestOptions {
+    /// From the values of the `OML-Max-Wait` and `OML-Queue-Events` headers.
+    pub fn from_headers(max_wait: Option<&str>, queue_events: Option<&str>) -> Self {
+        let max_wait_ms = max_wait.and_then(|text| text.trim().parse().ok());
+        Self {
+            max_wait_ms,
+            max_wait_unreadable: max_wait.is_some() && max_wait_ms.is_none(),
+            queue_events: queue_events.is_some_and(|text| text.trim() == "1"),
+        }
+    }
+}
+
+/// What an accepted request asks of the model server.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Planned {
+    Chat(ChatPlan),
+    Embeddings(EmbeddingsPlan),
+}
+
+/// A request for the model server that the host accepted: it is in the queue under `id`.
+/// The program asks [`Host::turn`] until it may start, runs it, and calls [`Host::finish`]
+/// whatever happens. [`crate::answer_ticket`] does all of that.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ticket {
+    pub id: String,
+    pub app: EndpointId,
+    pub plan: Planned,
+    pub queue_events: bool,
+}
+
+impl Ticket {
+    /// Whether the answer is a stream that goes on after its head.
+    #[must_use]
+    pub fn streamed(&self) -> bool {
+        matches!(&self.plan, Planned::Chat(plan) if plan.stream)
+    }
+}
+
+/// Whether a queued request may run now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Turn {
+    /// It is this request's turn, and it now counts as running.
+    Start,
+    /// Other work runs first. `position` is how many units (05 §5.3); the estimate is
+    /// `None` when the host has none.
+    Wait {
+        position: u64,
+        estimated_wait_ms: Option<u64>,
+    },
+    /// The request is no longer in the queue: its app's grant ended.
+    Gone,
+}
+
+/// The host's own work, which apps' requests wait behind: the user of the computer runs
+/// something. `position` is what the host reports for the first waiting request, and
+/// `estimated_wait_ms` its estimate for it, if it has one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hold {
+    pub position: u64,
+    pub estimated_wait_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -130,6 +210,8 @@ pub enum Reply {
         status: u16,
         body: Option<Value>,
         allow: Option<&'static str>,
+        /// For a `Retry-After` header, in seconds (04 §4.9).
+        retry_after_secs: Option<u64>,
     },
     /// Close the connection at once, without an answer (02 §2.6).
     NoAnswer,
@@ -143,6 +225,10 @@ pub struct Handled {
     pub close_connections: bool,
     /// [`Host::saved`] differs from before this call; write it down.
     pub state_changed: bool,
+    /// The request is one for the model server, and the host accepted it. `reply` is then
+    /// not to be written: the answer is the model's, which the program gets by running the
+    /// ticket.
+    pub ticket: Option<Ticket>,
 }
 
 /// One capability of a pending request, for the approval screen (01 §1.4).
@@ -217,8 +303,27 @@ enum Sender {
     Addr(IpAddr),
 }
 
+/// One request in the queue or running.
+struct Work {
+    id: String,
+    app: EndpointId,
+    /// The grant it was checked against. Under another grant it doesn't run.
+    grant_id: String,
+    running: bool,
+    /// The order of arrival.
+    arrived: u64,
+}
+
 #[derive(Default)]
 struct State {
+    work: Vec<Work>,
+    /// When each app's requests of the last minute started, for `requests_per_minute`.
+    starts: HashMap<EndpointId, VecDeque<u64>>,
+    /// A counter for arrivals and turns.
+    tick: u64,
+    /// When each app last got a turn, as a value of `tick`.
+    last_turn: HashMap<EndpointId, u64>,
+    hold: Option<Hold>,
     offers: Vec<OpenOffer>,
     pending: Vec<Pending>,
     grants: HashMap<EndpointId, Grant>,
@@ -232,6 +337,8 @@ struct State {
 pub struct Host {
     config: HostConfig,
     state: Mutex<State>,
+    /// Woken whenever the queue changes.
+    queue_changed: tokio::sync::Notify,
 }
 
 fn random_id() -> String {
@@ -246,7 +353,12 @@ fn answer(status: u16, body: Value) -> Reply {
         status,
         body: Some(body),
         allow: None,
+        retry_after_secs: None,
     }
+}
+
+fn error_reply(error: &ApiError) -> Reply {
+    answer(error.status(), error.to_json())
 }
 
 fn refuse(kind: ErrorType, message: &str) -> Reply {
@@ -291,7 +403,35 @@ impl State {
         }
         self.pending.retain(|p| p.app != *app);
         self.ended.insert(*app, now);
+        self.work.retain(|w| w.app != *app);
+        self.starts.remove(app);
+        self.last_turn.remove(app);
         true
+    }
+
+    fn running(&self) -> usize {
+        self.work.iter().filter(|w| w.running).count()
+    }
+
+    /// The waiting requests in the order they get their turns: the app that had a turn
+    /// longest ago goes first (05 §5.1, fair turns), and one app's requests go in the order
+    /// they came.
+    fn waiting(&self) -> Vec<&Work> {
+        let mut waiting: Vec<&Work> = self.work.iter().filter(|w| !w.running).collect();
+        waiting.sort_by_key(|w| (self.last_turn.get(&w.app).copied().unwrap_or(0), w.arrived));
+        waiting
+    }
+
+    /// The position and the estimate for the waiting request at `index` of [`State::waiting`].
+    fn place(&self, index: usize) -> (u64, Option<u64>) {
+        match self.hold {
+            Some(hold) => (
+                hold.position.saturating_add(index as u64),
+                hold.estimated_wait_ms,
+            ),
+            // This crate measures nothing, so it has no estimate of its own.
+            None => ((self.running() + index) as u64, None),
+        }
     }
 }
 
@@ -315,6 +455,7 @@ impl Host {
         Ok(Self {
             config,
             state: Mutex::new(state),
+            queue_changed: tokio::sync::Notify::new(),
         })
     }
 
@@ -417,8 +558,39 @@ impl Host {
     }
 
     /// Answers one request. `path` may carry a query, which is ignored.
+    ///
+    /// This takes no work for the model server: a chat or embeddings request is refused
+    /// with `model_unavailable`. A program that runs them calls [`Host::handle_with`] and
+    /// sees to the [`Ticket`].
     pub fn handle(&self, peer: Peer, method: &str, path: &str, body: &[u8], now: u64) -> Handled {
+        let mut handled =
+            self.handle_with(peer, method, path, RequestOptions::default(), body, now);
+        if let Some(ticket) = handled.ticket.take() {
+            // Left in the queue with nobody to run it, it would hold up every other request.
+            self.finish(&ticket.id);
+            handled.reply = error_reply(
+                &ApiError::new(
+                    ErrorType::ModelUnavailable,
+                    "The model can't run on this computer right now.",
+                )
+                .with_detail("reason", "no_model_server"),
+            );
+        }
+        handled
+    }
+
+    /// [`Host::handle`], with what the request's headers ask of the queue.
+    pub fn handle_with(
+        &self,
+        peer: Peer,
+        method: &str,
+        path: &str,
+        options: RequestOptions,
+        body: &[u8],
+        now: u64,
+    ) -> Handled {
         let mut state = self.state();
+        let mut ticket = None;
         let mut state_changed = state.sweep(now);
         let mut close_connections = false;
         let path = path.split('?').next().unwrap_or_default();
@@ -457,6 +629,7 @@ impl Host {
                 "/oml/v0/pair" => "POST",
                 "/oml/v0/grant" => "GET, DELETE",
                 "/oml/v0/host" | "/oml/v0/capabilities" | "/oml/v0/queue" | "/v1/models" => "GET",
+                "/v1/chat/completions" | "/v1/embeddings" if self.config.serves_chat => "POST",
                 _ if pending_id.is_some() => "GET, DELETE",
                 _ => {
                     break 'reply refuse(
@@ -474,6 +647,7 @@ impl Host {
                     status: error.status(),
                     body: Some(error.to_json()),
                     allow: Some(allowed),
+                    retry_after_secs: None,
                 };
             }
             let limit = if path == "/oml/v0/pair" {
@@ -482,7 +656,10 @@ impl Host {
                 self.config.max_request_bytes
             };
             if body.len() > limit {
-                break 'reply refuse(ErrorType::PayloadTooLarge, "The request body is too large.");
+                let error =
+                    ApiError::new(ErrorType::PayloadTooLarge, "The request body is too large.")
+                        .with_detail("max_bytes", limit);
+                break 'reply error_reply(&error);
             }
             match (method, path) {
                 ("POST", "/oml/v0/pair") => self.pair(&mut state, peer, body, now),
@@ -497,6 +674,7 @@ impl Host {
                         status: 204,
                         body: None,
                         allow: None,
+                        retry_after_secs: None,
                     }
                 }
                 ("GET", "/oml/v0/host") => answer(200, self.host_info()),
@@ -511,13 +689,32 @@ impl Host {
                         status: 204,
                         body: None,
                         allow: None,
+                        retry_after_secs: None,
                     }
                 }
                 ("GET", "/oml/v0/capabilities") => {
-                    answer(200, self.capabilities(&state.grants[&peer.app]))
+                    let busy = state.hold.is_some() || state.work.iter().any(|w| !w.running);
+                    answer(200, self.capabilities(&state.grants[&peer.app], busy))
                 }
-                ("GET", "/oml/v0/queue") => {
-                    answer(200, json!({ "host_state": "idle", "items": [] }))
+                ("GET", "/oml/v0/queue") => answer(200, Self::queue(&state, &peer.app)),
+                ("POST", "/v1/chat/completions" | "/v1/embeddings") => {
+                    let models = &self.config.models;
+                    let has_model = |id: &str| models.iter().any(|model| model.id == id);
+                    let planned = |grant: &Grant| {
+                        if path == "/v1/embeddings" {
+                            chat::plan_embeddings(body, grant, &has_model).map(Planned::Embeddings)
+                        } else {
+                            chat::plan(body, grant, &has_model).map(Planned::Chat)
+                        }
+                    };
+                    match self.begin(&mut state, &peer.app, options, planned, now) {
+                        Ok(accepted) => {
+                            ticket = Some(accepted);
+                            // Not written: see `Handled::ticket`.
+                            Reply::NoAnswer
+                        }
+                        Err(reply) => reply,
+                    }
                 }
                 ("GET", "/v1/models") => {
                     let mut ids: Vec<&String> = state.grants[&peer.app]
@@ -539,11 +736,186 @@ impl Host {
                 ),
             }
         };
+        drop(state);
+        if close_connections {
+            // The app's waiting requests are gone with its grant.
+            self.queue_changed.notify_waiters();
+        }
         Handled {
             reply,
             close_connections,
             state_changed,
+            ticket,
         }
+    }
+
+    /// `GET /oml/v0/queue` (05 §5.3): this app's own work and nobody else's.
+    fn queue(state: &State, app: &EndpointId) -> Value {
+        let mut items = Vec::new();
+        for work in state.work.iter().filter(|w| w.running && w.app == *app) {
+            items.push(json!({ "kind": "request", "id": work.id, "position": 0,
+                "estimated_wait_ms": 0, "basis": "measured" }));
+        }
+        for (index, work) in state.waiting().iter().enumerate() {
+            if work.app == *app {
+                let (position, estimate) = state.place(index);
+                items.push(
+                    json!({ "kind": "request", "id": work.id, "position": position,
+                    "estimated_wait_ms": estimate,
+                    "basis": estimate.map(|_| "rough") }),
+                );
+            }
+        }
+        let busy = state.hold.is_some() || !state.work.is_empty();
+        json!({ "host_state": if busy { "busy" } else { "idle" }, "items": items })
+    }
+
+    /// A request for the model server up to the queue: the request against the grant
+    /// (`planned`), then the app's limits, then whether the work can be queued (04 §4.9,
+    /// checks 3 to 8).
+    fn begin(
+        &self,
+        state: &mut State,
+        app: &EndpointId,
+        options: RequestOptions,
+        planned: impl Fn(&Grant) -> Result<Planned, ApiError>,
+        now: u64,
+    ) -> Result<Ticket, Reply> {
+        let grant = &state.grants[app];
+        if options.max_wait_unreadable {
+            return Err(error_reply(
+                &ApiError::new(
+                    ErrorType::InvalidRequest,
+                    "OML-Max-Wait is a number of milliseconds.",
+                )
+                .with_param("OML-Max-Wait"),
+            ));
+        }
+        let plan = planned(grant).map_err(|error| error_reply(&error))?;
+        let limits = grant.limits.clone();
+        let grant_id = grant.grant_id.clone();
+
+        let limited = |limit: &str| {
+            ApiError::new(
+                ErrorType::RateLimited,
+                "This app has reached a limit the user set for it.",
+            )
+            .with_detail("limit", limit)
+        };
+        let starts = state.starts.entry(*app).or_default();
+        while starts.front().is_some_and(|t| t + 60 <= now) {
+            starts.pop_front();
+        }
+        if starts.len() as u64 >= limits.requests_per_minute {
+            let wait = starts
+                .front()
+                .map_or(60, |t| (t + 60).saturating_sub(now).max(1));
+            let error = limited("requests_per_minute").with_detail("retry_after_ms", wait * 1000);
+            return Err(Reply::Answer {
+                status: error.status(),
+                body: Some(error.to_json()),
+                allow: None,
+                retry_after_secs: Some(wait),
+            });
+        }
+        let mine = state.work.iter().filter(|w| w.app == *app).count() as u64;
+        if mine >= limits.max_concurrent_requests {
+            return Err(error_reply(&limited("max_concurrent_requests")));
+        }
+
+        let waiting = state.work.iter().filter(|w| !w.running).count();
+        let at_once =
+            state.hold.is_none() && waiting == 0 && state.running() < self.config.chat_slots;
+        if let (false, Some(max_wait)) = (at_once, options.max_wait_ms) {
+            // 05 §5.1: answered at once, not held, when the wait is longer than the app
+            // accepts or the host can't say how long it is.
+            let (position, estimate) = state.place(waiting);
+            if estimate.is_none_or(|estimate| estimate > max_wait) {
+                return Err(error_reply(
+                    &ApiError::new(
+                        ErrorType::QueueBusy,
+                        "This computer is busy with other work.",
+                    )
+                    .with_detail("position", position)
+                    .with_detail("estimated_wait_ms", estimate),
+                ));
+            }
+        }
+        state.starts.entry(*app).or_default().push_back(now);
+        state.tick += 1;
+        let id = format!("req_{}", random_id());
+        state.work.push(Work {
+            id: id.clone(),
+            app: *app,
+            grant_id,
+            running: false,
+            arrived: state.tick,
+        });
+        Ok(Ticket {
+            id,
+            app: *app,
+            plan,
+            queue_events: options.queue_events,
+        })
+    }
+
+    /// Whether the queued request `id` may run now. On [`Turn::Start`] it counts as
+    /// running until [`Host::finish`]. A request whose grant has ended, run out or been
+    /// replaced by a new one is [`Turn::Gone`], also while it runs.
+    pub fn turn(&self, id: &str, now: u64) -> Turn {
+        let mut state = self.state();
+        let Some(work) = state.work.iter().find(|w| w.id == id) else {
+            return Turn::Gone;
+        };
+        let app = work.app;
+        let granted = state.grants.get(&app).is_some_and(|grant| {
+            grant.grant_id == work.grant_id && grant.expires_at.is_none_or(|end| end > now)
+        });
+        if !granted {
+            state.work.retain(|w| w.id != id);
+            drop(state);
+            self.queue_changed.notify_waiters();
+            return Turn::Gone;
+        }
+        let waiting = state.waiting();
+        let Some(index) = waiting.iter().position(|w| w.id == id) else {
+            // It runs.
+            return Turn::Start;
+        };
+        if index > 0 || state.hold.is_some() || state.running() >= self.config.chat_slots {
+            let (position, estimated_wait_ms) = state.place(index);
+            return Turn::Wait {
+                position,
+                estimated_wait_ms,
+            };
+        }
+        state.tick += 1;
+        let tick = state.tick;
+        if let Some(work) = state.work.iter_mut().find(|w| w.id == id) {
+            work.running = true;
+        }
+        state.last_turn.insert(app, tick);
+        drop(state);
+        self.queue_changed.notify_waiters();
+        Turn::Start
+    }
+
+    /// The request `id` is over: answered, failed or cancelled. Its place goes to the next.
+    pub fn finish(&self, id: &str) {
+        self.state().work.retain(|w| w.id != id);
+        self.queue_changed.notify_waiters();
+    }
+
+    /// Resolves when the queue has changed since this was called: a request started or
+    /// ended, or the hold changed. Ask [`Host::turn`] again then.
+    pub async fn queue_changed(&self) {
+        self.queue_changed.notified().await;
+    }
+
+    /// Sets or lifts the hold: while one is set, no app's request starts.
+    pub fn hold(&self, hold: Option<Hold>) {
+        self.state().hold = hold;
+        self.queue_changed.notify_waiters();
     }
 
     /// `POST /oml/v0/pair`: the checks of 01 §1.3 step 3, in that order.
@@ -677,7 +1049,7 @@ impl Host {
             "name": self.config.name,
             "implementation": { "name": self.config.implementation_name, "version": self.config.implementation_version },
             "versions": ["0.1"],
-            "profiles": ["core"],
+            "profiles": if self.config.serves_chat { json!(["core", "chat"]) } else { json!(["core"]) },
             "relay": null,
             "max_request_bytes": self.config.max_request_bytes,
             // This host runs no jobs; the schema's smallest value.
@@ -686,7 +1058,7 @@ impl Host {
         })
     }
 
-    fn capabilities(&self, grant: &Grant) -> Value {
+    fn capabilities(&self, grant: &Grant, busy: bool) -> Value {
         let listed: Vec<Value> = grant
             .capabilities
             .iter()
@@ -694,7 +1066,12 @@ impl Host {
                 // A bound model the host no longer has can't serve (03 §3.6).
                 let models: Vec<Value> =
                     self.config.models.iter().filter(|m| capability.models.contains(&m.id)).map(Model::listed).collect();
-                let status = if models.is_empty() { "missing" } else { "ready" };
+                // 04 §4.2: without an estimate, `busy` while other work is waiting to run.
+                let status = match (models.is_empty(), busy) {
+                    (true, _) => "missing",
+                    (false, true) => "busy",
+                    (false, false) => "ready",
+                };
                 json!({ "id": capability.id, "type": capability.kind, "status": status, "models": models })
             })
             .collect();
@@ -841,6 +1218,9 @@ impl Host {
     /// The user revokes a grant (01 §1.6). True if there was one: then close the app's
     /// connections and save the state.
     pub fn revoke(&self, app: &EndpointId, now: u64) -> bool {
-        self.state().end(app, now)
+        let ended = self.state().end(app, now);
+        // The app's waiting requests are gone with its grant.
+        self.queue_changed.notify_waiters();
+        ended
     }
 }

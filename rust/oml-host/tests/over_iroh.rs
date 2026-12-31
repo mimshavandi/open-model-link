@@ -57,12 +57,14 @@ async fn start(limits: ServeLimits) -> Running {
         implementation_version: "0".into(),
         models,
         max_request_bytes: 1024,
+        serves_chat: false,
+        chat_slots: 1,
     };
     let host = Arc::new(Host::new(config, Saved::default()).unwrap());
     let saved = Arc::new(Mutex::new(Vec::new()));
     let sink = saved.clone();
     let saving = host.clone();
-    let server = Server::start(host.clone(), endpoint, limits, move || {
+    let server = Server::start(host.clone(), endpoint, limits, None, move || {
         sink.lock().unwrap().push(saving.saved());
     });
     Running {

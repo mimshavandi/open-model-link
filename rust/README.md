@@ -7,11 +7,9 @@ Rust implementations of [Open Model Link](../README.md), licensed under the [Apa
 | [`oml-proto`](oml-proto/) | The rules that need no network: the pairing offer (spec 01 §1.2), the proof, check phrase and manifest digest (01 §1.3, §1.5), I-JSON parsing and the manifest checks (03 §3.1, §3.2), the API error types and order of checks (04 §4.9), and cleaning declared text before it is shown (01 §1.4). |
 | [`oml-transport`](oml-transport/) | The transport (spec 02): an [iroh](https://github.com/n0-computer/iroh) endpoint for a host or an app, dialling by endpoint id with ALPN `oml/0.1`, and one HTTP/1.1 exchange per QUIC stream for both sides, with streamed bodies and cancelling by closing the stream. |
 | [`oml-client`](oml-client/) | The app side: connect to a host, the pairing calls with the check phrase, JSON calls, a streamed chat with queue feedback, typed errors, and timings for every exchange. |
-| [`oml-cli`](oml-cli/) | `oml`, an example client for the terminal: `oml pair` and `oml get`. |
-| [`oml-host`](oml-host/) | The host side, for a runtime to embed: pairing with its checks and rate limits, grants, revocation and the Core endpoints (07 §7.1) as a state machine with no network in it, and a server that runs it over the transport with limits on connections, requests and time. |
-| [`oml-ref-host`](oml-ref-host/) | `oml-ref-host`, a reference host for the terminal: pairing offers as a QR code and text, the approval screen (01 §1.4), grants in a file, `list` and `revoke`. It claims the Core profile only: it serves no model yet. |
-
-Chat, forwarded to a local OpenAI-compatible server, follows.
+| [`oml-cli`](oml-cli/) | `oml`, an example client for the terminal: `oml pair`, `oml models`, `oml chat`, `oml get` and `oml forget`. |
+| [`oml-host`](oml-host/) | The host side, for a runtime to embed: pairing with its checks and rate limits, grants, revocation and the Core endpoints (07 §7.1) as a state machine with no network in it; chat and embeddings (04 §4.5, §4.6) checked against the grant, with a queue, the app's request limits, streaming and cancelling, in front of a model server the runtime supplies (`Backend`); and a server that runs it all over the transport with limits on connections, requests and time. |
+| [`oml-ref-host`](oml-ref-host/) | `oml-ref-host`, a reference host for the terminal: pairing offers as a QR code and text, the approval screen (01 §1.4), grants in a file, `list` and `revoke`. With `--upstream` it serves chat and embeddings through an OpenAI-compatible model server on the same computer, and claims the Chat profile. |
 
 ## What the transport leaves off
 
@@ -28,7 +26,10 @@ These crates work on the same network only (spec 02 §2.5 lets a host do so). An
 cd rust
 cargo run -p oml-cli -- pair --manifest my-app.json     # then paste the offer text
 cargo run -p oml-cli -- pair --manifest my-app.json --offer-file offer.txt
+cargo run -p oml-cli -- models
+cargo run -p oml-cli -- chat                            # or: chat --model <id> --max-wait 30
 cargo run -p oml-cli -- get /oml/v0/capabilities
+cargo run -p oml-cli -- forget
 ```
 
 `oml pair`:
@@ -39,13 +40,27 @@ cargo run -p oml-cli -- get /oml/v0/capabilities
 - refuses an offer that has expired, or whose expiry is more than an hour ahead (a host sets it at most 10 minutes ahead; the rest is room for clocks that disagree);
 - shows the check phrase and waits for the host's decision, at most until five minutes after the offer's expiry (01 §1.3).
 
-It keeps the app key and the paired host in a state folder (`.oml`, or `--state <folder>`), which it creates for its owner only, with owner-only files, on Unix; an existing folder that other users can open is refused. On Windows they have the parent folder's permissions. A real app keeps its key in the system's key store instead. The offer text is read into a buffer that is cleared after use, straight from the file or from standard input with no other buffer in between. What the host sends is printed with control and invisible characters removed.
+`oml models` lists each capability of the grant with its state and its models. `oml chat` is a conversation with streaming: type a message and press Enter, and an empty line stops it. `--model` takes a capability id of the manifest or a model id the grant allows; without it the grant's first chat capability is used. While a request waits in the host's queue, the client says so. With `--max-wait <seconds>` the host refuses at once a request that would wait longer. Stopping the program in the middle of an answer cancels the work on the host. The host's errors are told in plain words, and the conversation goes on after all of them but one:
+
+| Error | What the client says |
+|---|---|
+| `capability_missing` | The host has no model for the capability yet: choose one on the host and send the message again. |
+| `outside_grant` | The grant doesn't cover the request; to use more, pair again with a manifest that asks for it. |
+| `consent_required` | The host needs its user's consent first. |
+| `rate_limited` | Which limit of the grant was reached, and when to try again if the host says. |
+| `queue_busy` | How much work is ahead and how long the wait is, if the host knows. |
+| `grant_revoked`, or a connection closed without an answer | The app is no longer paired: run `oml pair` again. The chat ends. |
+
+`oml forget` drops the paired host and its grant from this computer, and keeps the key. It tells the host nothing: the host lists the app until its user revokes it there.
+
+It keeps the app key and the paired host in a state folder (`.oml`, or `--state <folder>`), which it creates for its owner only, with owner-only files, on Unix; an existing folder that other users can open is refused. On Windows they have the parent folder's permissions. A real app keeps its key in the system's key store instead. The offer text is read into a buffer that is cleared after use, straight from the file or from standard input with no other buffer in between. What the host sends is printed with control and invisible characters removed; a model's answer keeps its line breaks.
 
 ## The reference host
 
 ```sh
 cd rust
 cargo run -p oml-ref-host -- pair --listen 192.168.1.20:4433   # an address of this computer
+cargo run -p oml-ref-host -- pair --listen 192.168.1.20:4433 --upstream http://127.0.0.1:8080
 cargo run -p oml-ref-host -- list
 cargo run -p oml-ref-host -- revoke <app id>
 ```
@@ -80,9 +95,32 @@ The state folder (`.oml-host`, or `--state <folder>`) is created for its owner o
 
 Only `id` and `type` are required. A property you leave out meets no constraint that needs it.
 
+### Chat through a model server
+
+The host runs no model itself. With `--upstream http://127.0.0.1:<port>` it sends what it accepts to a model server you start on the same computer, one that has OpenAI's `/v1/chat/completions` (and `/v1/embeddings`, if you declare an embeddings model), such as [llama.cpp](https://github.com/ggml-org/llama.cpp)'s `llama-server` or [Ollama](https://github.com/ollama/ollama). Only a loopback address is taken, written as a number: the request goes over plain HTTP, so it must not leave the computer, and a name could resolve to another one.
+
+```sh
+llama-server -m model.gguf --host 127.0.0.1 --port 8080
+cargo run -p oml-ref-host -- pair --listen 192.168.1.20:4433 --upstream http://127.0.0.1:8080
+```
+
+Each `id` in `models.json` is the name the model server knows the model by: it is sent as `model`. For Ollama that is the model's name there, for example `llama3.2`; `llama-server` with one model takes any name. What `models.json` says about a model (`tool_calls`, `json_output`, `context_tokens`) is your statement about it: the host doesn't ask the server.
+
+What the host does with a request:
+
+- checks it against the grant and the specification before the server sees anything, in the order of checks (04 §4.9): the model or capability, the capability's constraints for tools and JSON output, images only for a `vision` capability and only as data, and every field, at every level. A field the specification doesn't list is refused with `unsupported_parameter`, never passed on;
+- leaves out the fields the specification says are ignored (`user`, `metadata`, `store`), and sends `developer` messages as `system`;
+- runs one request at a time. The others wait in a queue, and apps take turns: the app that had its turn longest ago goes next. A streamed request that asked for queue feedback gets its place in the queue while it waits. The host measures nothing, so it has no estimate of the wait: `estimated_wait_ms` is `null`, and a request with `OML-Max-Wait` that can't start at once gets `queue_busy` at once (05 §5.1);
+- counts the app's requests against the grant's limits (`rate_limited`, with the limit's name);
+- answers with only the fields the API defines, with the model's id as `model` and an `id` of its own. Whatever else the server adds, such as timings or file names, stays on the host, also inside tool calls. So does its reasoning, where a server sends that apart from the answer;
+- cancels the work on the server when the app closes the stream or goes away, when the app's grant ends or runs out, when the server sends nothing for too long, or when an answer takes more than 30 minutes in all. A request still in the queue when its grant ends never reaches the server;
+- tells the app only `model_unavailable` or `internal` when the server fails, and prints the server's status for you, on standard error. What the server said is not printed, because a server's error can repeat text of the request. `--show-model-server-errors` prints up to 300 characters of it as well: use it to find a fault, and know that it may show what an app sent.
+
+Embeddings are answered in the model's own size only: `dimensions` with another number is `unsupported_parameter`. The host learns the size from the answer, so that one check comes after the queue, not in its place in the order of checks.
+
 ### Test mode
 
-`oml-ref-host test-mode --grants <fixture> --port <port>` serves the conformance suite's [loopback test binding](../conformance/README.md#the-loopback-test-binding) and its `revoke` control. **It is for testing only**: any program on the computer can act as any app. It exists only in a build with the `test-binding` feature, and a release build with that feature does not compile. The mode shares nothing with a real run: no iroh endpoint, no state folder, no pairing, only the grants of the fixture, on `127.0.0.1` or `::1`.
+`oml-ref-host test-mode --grants <fixture> --port <port>` serves the conformance suite's [loopback test binding](../conformance/README.md#the-loopback-test-binding) and its `revoke` and `queue-hold` controls. Its model is a made-up one that says the same few words to every request, so the suite checks the host's side of chat and embeddings without a model. **It is for testing only**: any program on the computer can act as any app. It exists only in a build with the `test-binding` feature, and a release build with that feature does not compile. The mode shares nothing with a real run: no iroh endpoint, no state folder, no pairing, only the grants of the fixture, on `127.0.0.1` or `::1`.
 
 ```sh
 cargo build -p oml-ref-host --features test-binding
@@ -90,11 +128,11 @@ target/debug/oml-ref-host test-mode --grants ../conformance/fixtures/grants.json
 (cd ../conformance && python -m pytest tests/host --host-url http://127.0.0.1:8765 --grants fixtures/grants.json)
 ```
 
-CI runs exactly this ([the workflow](../.github/workflows/rust.yml)). The host claims only Core, so the suite skips its Chat checks.
+CI runs exactly this ([the workflow](../.github/workflows/rust.yml)). The host claims Core and Chat. The suite skips its checks for the other profiles, and the one for remote image URLs, which needs a `vision` capability in the fixture.
 
 ## Limits of the host
 
-The server in `oml-host` (`ServeLimits`): at most 32 connections, 4 from one app and 8 from apps with no grant, so apps that only come to pair can't take the places of paired ones. An app holds one of those 8 places only while it has no grant, and its connection is closed after 10 seconds unless a pairing request of its own is waiting for the user. 8 requests at once on a connection, 10 seconds for a handshake and 30 for a request from its first byte to the end of its answer.
+The server in `oml-host` (`ServeLimits`): at most 32 connections, 4 from one app and 8 from apps with no grant, so apps that only come to pair can't take the places of paired ones. An app holds one of those 8 places only while it has no grant, and its connection is closed after 10 seconds unless a pairing request of its own is waiting for the user. 8 requests at once on a connection, 10 seconds for a handshake and 30 for a request from its first byte to the end of its answer. A chat or embeddings request the host has accepted runs under its own limits instead (`ChatLimits`): an hour in the queue, 10 minutes for an answer to begin, 2 minutes between two chunks, 30 minutes for a whole answer, streamed or not, and 30 seconds for the app to take a chunk. An app that stops reading is cancelled.
 
 Who asks and for what decides how much of a body is read, before any of it is: 64 KiB on the pairing path, the host's limit for an app with a grant, and nothing for anyone else. One byte more is read to tell a body that is too large, and no further.
 
@@ -112,8 +150,6 @@ The client never waits longer than its limits without progress. Its defaults (`o
 
 What is not bounded by default: a host that keeps sending content. Ending a long answer is the app's choice; `Timeouts::chat_total` sets a limit on a whole chat for an app that wants one.
 
-The host side's own time limits come with the host crate.
-
 The build is checked with Rust 1.91, the minimum, and tested with the pinned toolchain in [the workflow](../.github/workflows/rust.yml).
 
 ## Checks
@@ -126,4 +162,4 @@ cargo test --workspace
 cargo deny check   # licences, advisories and sources (deny.toml)
 ```
 
-The transport, client and host tests run two iroh endpoints in one process on loopback, and one test runs the reference host program itself and pairs with it. The other tests read the conformance suite's manifest fixtures and the pairing test vectors in [conformance/fixtures/](../conformance/fixtures/), so both implementations are checked against the same data.
+The transport, client and host tests run two iroh endpoints in one process on loopback, one test runs the reference host program itself and pairs with it, and another chats through it with a model server made up for the test. The other tests read the conformance suite's manifest fixtures and the pairing test vectors in [conformance/fixtures/](../conformance/fixtures/), so both implementations are checked against the same data.

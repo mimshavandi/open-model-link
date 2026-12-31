@@ -1,6 +1,6 @@
 [package]
 name = "oml-ref-host"
-description = "A reference Open Model Link host for the terminal: pairing, grants, revocation and the Core endpoints."
+description = "A reference Open Model Link host for the terminal: pairing, grants, revocation, the Core endpoints, and chat through a local model server."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,24 +11,23 @@ publish.workspace = true
 [features]
 # The conformance suite's loopback test binding and its controls (conformance/README.md).
 # It is for testing only and can't be compiled into a release build: see src/main.rs.
-test-binding = ["dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:bytes", "dep:http", "tokio/net"]
+test-binding = []
 
 [dependencies]
-bytes = { workspace = true, optional = true }
-http = { workspace = true, optional = true }
-http-body-util = { workspace = true, optional = true }
-hyper = { workspace = true, optional = true }
-hyper-util = { workspace = true, optional = true }
+bytes.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 oml-host = { path = "../oml-host" }
 oml-proto = { path = "../oml-proto" }
 oml-transport = { path = "../oml-transport" }
 qrcode.workspace = true
 serde_json.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["net"] }
 zeroize.workspace = true
 
 [dev-dependencies]
-http.workspace = true
 oml-client = { path = "../oml-client" }
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 

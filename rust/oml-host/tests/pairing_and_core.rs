@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 
 use oml_host::{
-    Approval, DecideError, ENDED_KEEP_SECS, Handled, Host, HostConfig, Limits, Model, Peer, Reply,
-    Saved,
+    Approval, DecideError, ENDED_KEEP_SECS, Handled, Hold, Host, HostConfig, Limits, Model, Peer,
+    Reply, Saved, Turn,
 };
 use oml_proto::EndpointId;
 use oml_proto::offer::Offer;
@@ -26,6 +26,10 @@ fn manifest() -> Value {
 }
 
 fn host() -> Host {
+    host_serving(false)
+}
+
+fn host_serving(serves_chat: bool) -> Host {
     let models: Vec<Model> = serde_json::from_value(json!([
         {"id": "small", "type": "chat", "languages": ["en"], "context_tokens": 4096},
         {"id": "tools", "type": "chat", "languages": ["en", "de"], "tool_calls": true},
@@ -39,6 +43,8 @@ fn host() -> Host {
         implementation_version: "0".into(),
         models,
         max_request_bytes: 1024,
+        serves_chat,
+        chat_slots: 1,
     };
     Host::new(config, Saved::default()).unwrap()
 }
@@ -80,9 +86,14 @@ fn pair_body(offer: &Offer, app: &EndpointId, manifest: &Value) -> Vec<u8> {
 /// Pairs APP and approves `writer` with `small`.
 fn paired() -> Host {
     let host = host();
+    pair(&host);
+    host
+}
+
+fn pair(host: &Host) {
     let offer = host.new_offer(NOW, 600, vec![]).unwrap();
     let accepted = call(
-        &host,
+        host,
         APP,
         "POST",
         "/oml/v0/pair",
@@ -104,7 +115,118 @@ fn paired() -> Host {
         NOW,
     )
     .unwrap();
-    host
+}
+
+const CHAT: &[u8] = br#"{"model":"writer","messages":[{"role":"user","content":"Hi."}]}"#;
+
+fn accepted(host: &Host) -> oml_host::Ticket {
+    let peer = Peer {
+        app: APP,
+        addr: None,
+    };
+    let options = oml_host::RequestOptions::default();
+    host.handle_with(peer, "POST", "/v1/chat/completions", options, CHAT, NOW)
+        .ticket
+        .expect("accepted")
+}
+
+#[test]
+fn work_for_the_model_server_is_refused_where_nobody_takes_the_ticket() {
+    let host = host_serving(true);
+    pair(&host);
+    let refused = call(&host, APP, "POST", "/v1/chat/completions", CHAT, NOW);
+    assert_eq!(status(&refused), 503);
+    assert_eq!(error_type(&refused), "model_unavailable");
+    // Nothing stays in the queue to hold up the next request.
+    let ticket = accepted(&host);
+    assert_eq!(host.turn(&ticket.id, NOW), Turn::Start);
+}
+
+#[test]
+fn a_request_accepted_under_one_grant_does_not_run_under_the_next() {
+    let host = host_serving(true);
+    pair(&host);
+    let running = accepted(&host);
+    assert_eq!(host.turn(&running.id, NOW), Turn::Start);
+    let waiting = accepted(&host);
+    assert!(matches!(host.turn(&waiting.id, NOW), Turn::Wait { .. }));
+
+    // The app pairs again and the user approves a new grant.
+    pair(&host);
+    assert_eq!(host.turn(&running.id, NOW), Turn::Gone);
+    assert_eq!(host.turn(&waiting.id, NOW), Turn::Gone);
+    let fresh = accepted(&host);
+    assert_eq!(host.turn(&fresh.id, NOW), Turn::Start);
+}
+
+#[test]
+fn a_held_queue_with_the_largest_position_counts_no_further() {
+    let host = host_serving(true);
+    pair(&host);
+    host.hold(Some(Hold {
+        position: u64::MAX,
+        estimated_wait_ms: None,
+    }));
+    let first = accepted(&host);
+    let second = accepted(&host);
+    for ticket in [&first, &second] {
+        assert_eq!(
+            host.turn(&ticket.id, NOW),
+            Turn::Wait {
+                position: u64::MAX,
+                estimated_wait_ms: None
+            }
+        );
+    }
+    assert_eq!(
+        status(&call(&host, APP, "GET", "/oml/v0/queue", b"", NOW)),
+        200
+    );
+}
+
+#[test]
+fn a_bound_model_the_host_no_longer_has_serves_nobody() {
+    let host = host_serving(true);
+    pair(&host);
+    let mut saved = host.saved();
+    for capability in &mut saved.grants[0].capabilities {
+        if capability.id == "writer" {
+            capability.models = vec!["removed".to_owned()];
+        }
+    }
+    let host = {
+        let models: Vec<Model> =
+            serde_json::from_value(json!([{"id": "small", "type": "chat"}])).unwrap();
+        let config = HostConfig {
+            host_id: HOST,
+            name: "Test Host".into(),
+            implementation_name: "oml-host tests".into(),
+            implementation_version: "0".into(),
+            models,
+            max_request_bytes: 1024,
+            serves_chat: true,
+            chat_slots: 1,
+        };
+        Host::new(config, saved).unwrap()
+    };
+    let peer = Peer {
+        app: APP,
+        addr: None,
+    };
+    for model in ["writer", "removed"] {
+        let body = json!({"model": model, "messages": [{"role": "user", "content": "Hi."}]});
+        let handled = host.handle_with(
+            peer,
+            "POST",
+            "/v1/chat/completions",
+            oml_host::RequestOptions::default(),
+            body.to_string().as_bytes(),
+            NOW,
+        );
+        assert!(handled.ticket.is_none());
+        assert_eq!(status(&handled), 404, "{model}");
+        assert_eq!(error_type(&handled), "capability_missing", "{model}");
+    }
 }
 
 #[test]
@@ -500,6 +622,7 @@ fn the_core_endpoints_answer_for_the_grant() {
         wrong_method.reply,
         Reply::Answer {
             allow: Some("GET"),
+            retry_after_secs: None,
             ..
         }
     ));
@@ -634,6 +757,8 @@ fn a_grant_with_an_expiry_ends_then_and_survives_a_restart_until_then() {
             implementation_version: "0".into(),
             models: vec![],
             max_request_bytes: 1024,
+            serves_chat: false,
+            chat_slots: 1,
         },
         saved,
     )
@@ -673,6 +798,8 @@ fn a_grant_with_an_expiry_ends_then_and_survives_a_restart_until_then() {
         implementation_version: "0".into(),
         models: vec![],
         max_request_bytes: 1,
+        serves_chat: false,
+        chat_slots: 1,
     };
     assert!(Host::new(config, broken).is_err());
 }

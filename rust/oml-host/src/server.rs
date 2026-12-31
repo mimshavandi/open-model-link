@@ -17,7 +17,8 @@ use oml_transport::{Accepted, Body, Connection, Endpoint, RequestBody};
 use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 
-use crate::host::{Handled, Host, Peer, Reply};
+use crate::host::{Handled, Host, Peer, Reply, RequestOptions};
+use crate::run_chat::{Backend, ChatLimits, answer_ticket};
 use crate::time::unix_now as now;
 
 /// What one server allows at once, and for how long.
@@ -44,6 +45,8 @@ pub struct ServeLimits {
     pub request: Duration,
     /// How long an app has to read `grant_revoked` before its connections close.
     pub close_after_answer: Duration,
+    /// The limits of a chat request once the host has accepted it.
+    pub chat: ChatLimits,
 }
 
 impl Default for ServeLimits {
@@ -60,6 +63,7 @@ impl Default for ServeLimits {
             handshake: Duration::from_secs(10),
             request: Duration::from_secs(30),
             close_after_answer: Duration::from_millis(500),
+            chat: ChatLimits::default(),
         }
     }
 }
@@ -93,6 +97,8 @@ struct Shared {
     limits: ServeLimits,
     open: Mutex<Open>,
     save: Arc<dyn Fn() + Send + Sync>,
+    /// The model server, for a host that serves chat.
+    backend: Option<Arc<dyn Backend>>,
     /// Held while a save is handed over.
     saving: Mutex<()>,
 }
@@ -252,11 +258,26 @@ impl Shared {
                 let after = Arc::new(Mutex::new(None));
                 let noted = after.clone();
                 let handler = |request| shared.clone().answer(peer, request, noted);
-                let served = tokio::time::timeout(
-                    shared.limits.request,
-                    oml_transport::serve(recv, send, handler),
-                )
-                .await;
+                let serving = oml_transport::serve(recv, send, handler);
+                tokio::pin!(serving);
+                let chat = || {
+                    matches!(
+                        *after.lock().unwrap_or_else(PoisonError::into_inner),
+                        Some(After::Chat)
+                    )
+                };
+                // An accepted chat goes on under its own limits while the model server works
+                // or a stream runs, and no longer than those allow in all. What is left
+                // after that, writing an answer that is ready, is under the request limit
+                // again: an app that doesn't read it doesn't keep it in memory for good.
+                let end_by = tokio::time::Instant::now() + shared.limits.chat.total();
+                let served = loop {
+                    match tokio::time::timeout(shared.limits.request, &mut serving).await {
+                        Ok(served) => break Ok(served),
+                        Err(_) if chat() && tokio::time::Instant::now() < end_by => {}
+                        Err(elapsed) => break Err(elapsed),
+                    }
+                };
                 drop(turn);
                 let after = after.lock().unwrap_or_else(PoisonError::into_inner).take();
                 match after {
@@ -272,7 +293,7 @@ impl Shared {
                         }
                         shared.close_app(&app);
                     }
-                    Some(After::Nothing) => {}
+                    Some(After::Nothing | After::Chat) => {}
                 }
             });
         }
@@ -307,13 +328,35 @@ impl Shared {
             }
         }
         drop(body);
+        let header = |name: &str| head.headers.get(name).and_then(|value| value.to_str().ok());
+        let options =
+            RequestOptions::from_headers(header("OML-Max-Wait"), header("OML-Queue-Events"));
         let Handled {
             reply,
             close_connections,
             state_changed,
+            ticket,
         } = self
             .host
-            .handle(peer, head.method.as_str(), path, &bytes, now());
+            .handle_with(peer, head.method.as_str(), path, options, &bytes, now());
+        if let Some(ticket) = ticket {
+            let Some(backend) = self.backend.clone() else {
+                // The program said the host serves chat and gave no backend.
+                self.host.finish(&ticket.id);
+                *after.lock().unwrap_or_else(PoisonError::into_inner) = Some(After::Nothing);
+                return status_only(StatusCode::INTERNAL_SERVER_ERROR);
+            };
+            // From here the chat's own limits apply, not the limit on one request.
+            *after.lock().unwrap_or_else(PoisonError::into_inner) = Some(After::Chat);
+            let streamed = ticket.streamed();
+            let response =
+                answer_ticket(self.host.clone(), backend, ticket, self.limits.chat, now).await;
+            if !streamed {
+                // The answer is whole: only its writing is left.
+                *after.lock().unwrap_or_else(PoisonError::into_inner) = Some(After::Nothing);
+            }
+            return response;
+        }
         if state_changed {
             // Before the answer: an app that is told its grant ended can rely on it.
             self.save().await;
@@ -324,6 +367,7 @@ impl Shared {
                 status,
                 body,
                 allow,
+                retry_after_secs,
             } => {
                 let mut response = match body {
                     Some(json) => {
@@ -342,6 +386,11 @@ impl Shared {
                     response
                         .headers_mut()
                         .insert(header::ALLOW, header::HeaderValue::from_static(allow));
+                }
+                if let Some(seconds) = retry_after_secs {
+                    response
+                        .headers_mut()
+                        .insert(header::RETRY_AFTER, header::HeaderValue::from(seconds));
                 }
                 let then = if close_connections {
                     After::CloseApp
@@ -370,6 +419,9 @@ enum After {
     CloseApp,
     /// No answer is due: close the connection (02 §2.6).
     CloseAtOnce,
+    /// The request is a chat that was accepted and is not answered in full yet: it runs
+    /// under [`ChatLimits`], for as long as those allow.
+    Chat,
 }
 
 fn status_only(status: StatusCode) -> Response<Body> {
@@ -380,6 +432,9 @@ fn status_only(status: StatusCode) -> Response<Body> {
 
 impl Server {
     /// Serves `host` on `endpoint`, which must be a host endpoint (`oml_transport::bind`).
+    ///
+    /// `backend` is the model server of a host that serves chat
+    /// ([`crate::HostConfig::serves_chat`]).
     ///
     /// `save` is called whenever the server changed the state: an app ended its grant, or a
     /// grant ran out. The program then writes [`Host::saved`] down. It should take the state
@@ -392,6 +447,7 @@ impl Server {
         host: Arc<Host>,
         endpoint: Endpoint,
         limits: ServeLimits,
+        backend: Option<Arc<dyn Backend>>,
         save: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         let shared = Arc::new(Shared {
@@ -399,6 +455,7 @@ impl Server {
             limits,
             open: Mutex::default(),
             save: Arc::new(save),
+            backend,
             saving: Mutex::default(),
         });
         let accepting = {
