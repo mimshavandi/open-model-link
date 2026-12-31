@@ -31,6 +31,7 @@ NOT_COVERED = [
         "a host may resume an interrupted job without showing this state, and the stub keeps no jobs across a restart",
     ),
     ("spec/02 §2.6: cancelling a request by closing its stream stops the work", "not observable over the loopback binding"),
+    ("spec/09: the compatibility profile (optional): listener, client keys, pairing with a code, Ollama subset", "not yet covered; see the checklist in spec/09 §9.9"),
 ]
 
 

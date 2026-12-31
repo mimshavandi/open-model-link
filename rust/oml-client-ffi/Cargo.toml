@@ -1,0 +1,48 @@
+[package]
+name = "oml-client-ffi"
+description = "Open Model Link app-side client for Swift and Kotlin, through UniFFI: pair with a host, call its API and stream a chat."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+# `lib` for the tests and the bindgen tool, `staticlib` for an iOS app, `cdylib` for Android
+# and for reading the interface out of the built library.
+crate-type = ["lib", "staticlib", "cdylib"]
+
+[features]
+# The tool that writes the Swift and Kotlin files. A build tool: it is in no app.
+bindgen = ["uniffi/cli"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+[dependencies]
+http.workspace = true
+oml-client = { path = "../oml-client" }
+oml-proto = { path = "../oml-proto" }
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+uniffi = { workspace = true, features = ["tokio"] }
+zeroize.workspace = true
+
+[dev-dependencies]
+oml-host = { path = "../oml-host" }
+oml-transport = { path = "../oml-transport" }
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+# The workspace forbids `unsafe`. This crate can only deny it: the code UniFFI generates for
+# the foreign interface uses `unsafe` and allows the lint for itself, which `forbid` does not
+# permit. No `unsafe` is written by hand here; scripts/no-unsafe.sh fails the build if any
+# appears in this crate's source.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

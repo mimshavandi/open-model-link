@@ -7,7 +7,7 @@ The suite has two parts:
 - **Static checks** need no host. They check the manifest schema and the rules in [spec/03-manifest.md §3.1](../spec/03-manifest.md#31-what-the-manifest-is) that the schema can't express, that [schemas/openapi.yaml](../schemas/openapi.yaml) parses and is sound, and that the JSON examples in the spec text match the schemas.
 - **Host checks** send requests to a running host and check its answers against the spec text and the component schemas in `schemas/openapi.yaml`.
 
-It is written in Python (3.11 or later) with pytest. It can run against any host implementation that offers the test mode described below. It ships with a small stub host, used only to test the suite itself.
+It is written in Python (3.11 or later) with pytest. It can run against any host implementation that offers the test mode described below. It ships with a small stub host, used only to test the suite itself. The [reference host](../rust/README.md#test-mode) offers the test mode too, for the Core profile, and CI runs the host checks against it.
 
 ## Contents
 
@@ -200,9 +200,10 @@ Profiles and requirements from [spec/07-conformance.md](../spec/07-conformance.m
 | Valid and invalid manifest fixtures against `manifest.schema.json` | 03 §3.1–3.3 |
 | Rules the schema can't express: duplicate capability ids; `long-render` `for` naming a missing id or another `long-render`; a `required` capability of an unknown type; I-JSON (duplicate member names, lone surrogates, integers beyond 2^53−1) | 03 §3.1–3.2, 01 §1.3 |
 | The manifest example in the spec passes every check | 03 §3.1 |
+| Pairing test vectors ([fixtures/vectors/pairing.json](fixtures/vectors/pairing.json)) recomputed from their inputs: the JCS form, `manifest_digest`, the proof and the check phrase; valid offers parsed to their fields and invalid ones refused | 01 §1.2, §1.3, §1.5 |
 | `openapi.yaml` parses as OpenAPI 3.1; component schemas are valid JSON Schema 2020-12; every `$ref` resolves; every operation has an `operationId` and an error response | 04 |
 | Schema examples in `openapi.yaml` validate | – |
-| JSON examples in the spec text match the schemas: capabilities (04 §4.2), error (04 §4.9), job request (05 §5.2.1), job (05 §5.2.2), queue (05 §5.3) | 04, 05 |
+| JSON examples in the spec text match the schemas: capabilities (04 §4.2), error (04 §4.9), job request (05 §5.2.1), job (05 §5.2.2), queue (05 §5.3), client grant and pairing with a code (09 §9.4.2, §9.5) | 04, 05, 09 |
 | `ErrorBody.type` lists exactly the error types of the §4.9 table | 04 §4.9 |
 
 ### Host checks (`tests/host/`)
@@ -270,6 +271,7 @@ Each item below is also listed as a skipped test in `tests/test_not_covered.py`.
 | Job kinds other than `chat` (05 §5.2.1) | Belong to the Audio and Media profiles, not yet covered. |
 | `paused_reason` `host_offline_resumed` (05 §5.2.2) | A host may resume an interrupted job without showing this state, so no test can require it; the stub keeps no jobs across a restart. |
 | Cancelling by closing the stream (02 §2.6) | Not observable over the loopback binding. |
+| The compatibility profile, optional (09) | Not yet covered; 09 §9.9 lists the checks. |
 
 ## Spec questions found
 
@@ -294,10 +296,11 @@ Where the spec text does not say what a host must do, the suite does not guess. 
 | `oml_conformance/schemas.py` | Loads the manifest schema and `openapi.yaml`; validates against component schemas. |
 | `oml_conformance/manifest_rules.py` | Manifest rules the schema can't express, and I-JSON checks. |
 | `oml_conformance/jcs.py` | JSON Canonicalization Scheme (RFC 8785), for `manifest_digest`. |
+| `oml_conformance/offer.py` | A pairing offer parser, for the offer test vectors. |
 | `oml_conformance/sse.py` | A server-sent events parser. |
 | `oml_conformance/grants.py`, `grants.schema.json` | The grants fixture format. |
 | `oml_conformance/controls.py` | The optional test-mode controls. |
-| `fixtures/` | The grants fixture and manifest fixtures (`invalid/cases.json` says why each invalid one is invalid). |
+| `fixtures/` | The grants fixture, manifest fixtures (`invalid/cases.json` says why each invalid one is invalid) and pairing test vectors (`vectors/pairing.json`). |
 | `tests/static/` | Checks that need no host. |
 | `tests/host/` | Checks against a running host, marked by profile. |
 | `tests/test_not_covered.py` | Requirements the suite does not test, listed as skipped. |

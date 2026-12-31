@@ -1,0 +1,43 @@
+[workspace]
+resolver = "3"
+members = ["oml-cli", "oml-client", "oml-client-ffi", "oml-host", "oml-proto", "oml-ref-host", "oml-transport"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/mimshavandi/open-model-link"
+rust-version = "1.91"
+# Nothing is published to a package registry (README, Roadmap).
+publish = false
+
+[workspace.dependencies]
+base64 = "0.23"
+bytes = "1"
+hmac = "0.13"
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+# Default features off: no port mapping in the build (spec 02 §2.5), no metrics.
+iroh = { version = "1.7", default-features = false, features = ["tls-aws-lc-rs"] }
+jsonschema = { version = "0.68", default-features = false }
+# Default features off: no image output, only the code's modules.
+qrcode = { version = "0.15", default-features = false }
+rand = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_jcs = "1.0"
+serde_json = "1"
+sha2 = "0.11"
+thiserror = "2"
+tokio = { version = "1", features = ["rt", "macros", "time", "io-util", "sync"] }
+# Default features off: no command-line tool in a library build. Bindings for Swift and
+# Kotlin from the client crate.
+uniffi = { version = "0.32.2", default-features = false }
+zeroize = { version = "1.9", features = ["derive"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
