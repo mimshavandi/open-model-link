@@ -126,7 +126,7 @@ export class OmlError extends Error {
 }
 
 // The native side leaves a value that is absent out, so it arrives as `undefined`.
-type NativeHost = { id: string; name?: string | null; pairedAt: number; lastReachedAt?: number | null; needsPairingAgain: boolean };
+type NativeHost = { id: string; name?: string | null; pairedAt: number; lastReachedAt?: number | null; needsPairingAgain?: boolean };
 type Failed = { error: NativeError };
 type Subscription = { remove(): void };
 
@@ -214,7 +214,8 @@ function failed(value: unknown): value is Failed {
 function host(from: NativeHost): Host {
   return {
     id: from.id, name: from.name ?? null, pairedAt: from.pairedAt, lastReachedAt: from.lastReachedAt ?? null,
-    needsPairingAgain: from.needsPairingAgain,
+    // A native build from before the mark sends none.
+    needsPairingAgain: from.needsPairingAgain ?? false,
   };
 }
 

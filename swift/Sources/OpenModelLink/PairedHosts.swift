@@ -358,6 +358,8 @@ public actor PairedHosts {
             return Self.stoppedEarly
         }
         busy[hostId] = requestId
+        // The key this chat uses: a mark is only for the pairing it was sent under.
+        let key = (try? keys(for: hostId).load()) ?? nil
         defer {
             busy[hostId] = nil
             answers[hostId] = nil
@@ -372,7 +374,7 @@ public actor PairedHosts {
                     bodyJson: bodyJson, maxWaitMs: maxWaitMs, maxTotalMs: maxTotalMs)
                 answers[hostId] = answer
                 if stopped.contains(hostId) { answer.cancel() }
-                let outcome = await read(answer, from: hostId, onDelta: onDelta, onWaiting: onWaiting)
+                let outcome = await read(answer, from: hostId, key: key, onDelta: onDelta, onWaiting: onWaiting)
                 if outcome.text.isEmpty, let problem = outcome.problem, problem.code != "cancelled" {
                     throw problem
                 }
@@ -390,7 +392,7 @@ public actor PairedHosts {
                 default: await drop(hostId)
                 }
                 let failure = HostError(error)
-                if failure.needsPairingAgain { markNeedsPairingAgain(hostId) }
+                if failure.needsPairingAgain { markNeedsPairingAgain(hostId, key: key) }
                 throw failure
             }
         }
@@ -404,7 +406,7 @@ public actor PairedHosts {
     }
 
     private func read(
-        _ answer: ChatAnswer, from hostId: String,
+        _ answer: ChatAnswer, from hostId: String, key: Data?,
         onDelta: @Sendable (String, String) -> Void,
         onWaiting: @Sendable (UInt64?, UInt64?) -> Void
     ) async -> ChatOutcome {
@@ -436,7 +438,7 @@ public actor PairedHosts {
             // else the next request starts with a new one.
             if case OmlError.Cancelled = error {} else { await drop(hostId) }
             let problem = HostError(error)
-            if problem.needsPairingAgain { markNeedsPairingAgain(hostId) }
+            if problem.needsPairingAgain { markNeedsPairingAgain(hostId, key: key) }
             outcome.problem = problem
         }
         outcome.timings = answer.timings()
@@ -514,8 +516,11 @@ public actor PairedHosts {
 
     /// Marks a host whose call said to pair again. The error the call ends with already
     /// tells the app; if the list cannot be read or written here, that error stays the one
-    /// reported, and the next call that reads the list reports `storage`.
-    private func markNeedsPairingAgain(_ hostId: String) {
+    /// reported, and the next call that reads the list reports `storage`. Only while the
+    /// host's key is still `key`, the one the call used: a host paired again meanwhile is
+    /// not marked by a call made under its old pairing.
+    private func markNeedsPairingAgain(_ hostId: String, key: Data?) {
+        guard let key, (try? keys(for: hostId).load()) == key else { return }
         guard var hosts = try? saved(), let at = hosts.firstIndex(where: { $0.id == hostId }),
             !hosts[at].needsPairingAgain
         else { return }

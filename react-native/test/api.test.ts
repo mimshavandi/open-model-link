@@ -252,7 +252,7 @@ test('a host marked on the native side as needing a new pairing is listed with t
 test('values the native side leaves out arrive as null', async () => {
   const { native, send, calls } = fake({
     parseOffer: () => ({ hostId: 'ab', expiresAt: 10 }),
-    hosts: async () => [{ id: 'ab', pairedAt: 1, needsPairingAgain: false }],
+    hosts: async () => [{ id: 'ab', pairedAt: 1 }],
     chat: async () => ({ text: 'Hi', complete: true, timings: { connectMs: 1, firstByteMs: 2, totalMs: 3 } }),
   });
   const oml = createOml(native);
@@ -265,7 +265,7 @@ test('values the native side leaves out arrive as null', async () => {
   );
   const events: unknown[] = [];
   oml.pair('offer', {}, (e) => events.push(e));
-  send('onPairing', { pairingId: calls.find((c) => c[0] === 'pair')![1], state: 'paired', host: { id: 'ab', pairedAt: 1, needsPairingAgain: false } });
+  send('onPairing', { pairingId: calls.find((c) => c[0] === 'pair')![1], state: 'paired', host: { id: 'ab', pairedAt: 1 } });
   assert.deepEqual(events, [
     { state: 'paired', host: { id: 'ab', name: null, pairedAt: 1, lastReachedAt: null, needsPairingAgain: false } },
   ]);

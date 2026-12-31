@@ -330,6 +330,20 @@ extension PairedHostsTests {
         let before = try await hosts.list()
         XCTAssertEqual(before.map(\.needsPairingAgain), [false])
 
+        // A chat that ends complete clears a mark.
+        let file = directory.appendingPathComponent("hosts.json")
+        let marked = try String(contentsOf: file, encoding: .utf8)
+            .replacingOccurrences(of: #""needsPairingAgain":false"#, with: #""needsPairingAgain":true"#)
+        try marked.write(to: file, atomically: true, encoding: .utf8)
+        let markedNow = try await hosts.list()
+        XCTAssertEqual(markedNow.map(\.needsPairingAgain), [true])
+        let clearing = try await hosts.chat(
+            hostId: host.id, bodyJson: hello, maxWaitMs: nil, maxTotalMs: 60_000,
+            onDelta: { _, _ in }, onWaiting: { _, _ in })
+        XCTAssertTrue(clearing.complete)
+        let cleared = try await hosts.list()
+        XCTAssertEqual(cleared.map(\.needsPairingAgain), [false])
+
         print("OML-REVOKE OML_OFFER_REVOKE")
         try await Task.sleep(nanoseconds: 2_000_000_000)
         do {
