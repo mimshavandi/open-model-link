@@ -329,3 +329,48 @@ async fn a_request_is_refused_when_input_ends_at_the_approval() {
     child.wait().unwrap();
     std::fs::remove_dir_all(&state).unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_with_the_grants_file_behind_is_an_error() {
+    let state = scratch("file-behind");
+    let mut host = Terminal::start(&state);
+    let app_manifest = manifest::parse(MANIFEST.as_bytes(), V01_TYPES).unwrap();
+    let client = Client::new(&oml_client::generate_key()).await.unwrap();
+    let app_id = client.id().to_string();
+    let offer = host.offer().await;
+    let connection = client.connect_to_offer(&offer, now()).await.unwrap();
+    let pending = connection.pair(&offer, &app_manifest, now()).await.unwrap();
+    host.wait_for("Approve \"writer\"? [Y/n]").await;
+    for _ in 0..4 {
+        host.type_line("");
+    }
+    host.wait_for("Type the check phrase to approve.").await;
+    host.type_line(&pending.phrase.to_string());
+    host.wait_for("Approved. The app is paired.").await;
+
+    // The file can't be written any more, the app is revoked, and the host is stopped.
+    let file = state.join("grants.json");
+    let before = std::fs::read(&file).unwrap();
+    std::fs::rename(&file, state.join("aside.json")).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    std::fs::write(file.join("in-the-way"), "").unwrap();
+    host.type_line(&format!("revoke {app_id}"));
+    let said = host.wait_for("then type: save").await;
+    assert!(said.contains("BUT IT IS NOT SAVED"), "{said}");
+    assert!(!said.contains("Revoked. "), "{said}");
+    host.type_line("quit");
+    let Terminal { mut child, .. } = host;
+    assert!(
+        !child.wait().unwrap().success(),
+        "the host stopped as if all were saved"
+    );
+
+    // What is on disk is the older state, with the grant: the error was the truth.
+    std::fs::remove_dir_all(&file).unwrap();
+    std::fs::rename(state.join("aside.json"), &file).unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    let (ok, said) = offline(&state, &["list"]);
+    assert!(ok && said.contains(&app_id), "{said}");
+    client.close().await;
+    std::fs::remove_dir_all(&state).unwrap();
+}

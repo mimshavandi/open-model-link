@@ -5,9 +5,9 @@
 //! take and how much of a body is read, and that an app's connections close when its grant
 //! ends (01 §1.6).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use http::{Request, Response, StatusCode, header};
@@ -29,8 +29,13 @@ pub struct ServeLimits {
     pub connections_per_app: usize,
     /// Connections from apps with no grant, which can only be there to pair. They count
     /// towards `connections` too, so the rest of it is kept for paired apps: strangers can't
-    /// take every place while an offer is open.
+    /// take every place while an offer is open. An app counts here for as long as it has no
+    /// grant: once it is paired, its connections take none of these places.
     pub unpaired_connections: usize,
+    /// How long a connection from an app with no grant may stay while no pairing request
+    /// of that app waits for the user. It is enough to send the request; a stranger who
+    /// sends none, or only wrong ones, loses the place.
+    pub unpaired_life: Duration,
     /// Requests being answered on one connection. More wait their turn.
     pub requests_per_connection: usize,
     /// For a connection's handshake.
@@ -42,13 +47,15 @@ pub struct ServeLimits {
 }
 
 impl Default for ServeLimits {
-    /// 32 connections, 4 per app and 8 for apps with no grant; 8 requests at once on each;
-    /// 10 seconds for a handshake and 30 for a request.
+    /// 32 connections, 4 per app and 8 for apps with no grant, which stay 10 seconds unless
+    /// a pairing request of theirs is waiting; 8 requests at once on each; 10 seconds for a
+    /// handshake and 30 for a request.
     fn default() -> Self {
         Self {
             connections: 32,
             connections_per_app: 4,
             unpaired_connections: 8,
+            unpaired_life: Duration::from_secs(10),
             requests_per_connection: 8,
             handshake: Duration::from_secs(10),
             request: Duration::from_secs(30),
@@ -62,8 +69,23 @@ impl Default for ServeLimits {
 struct Open {
     by_app: HashMap<EndpointId, Vec<Connection>>,
     count: usize,
-    /// The connections that were let in while their app had no grant, by their stable id.
-    unpaired: HashSet<usize>,
+    /// For each connection, by its stable id: when it was let in, or when a pairing request
+    /// of its app was last seen waiting, whichever is later.
+    since: HashMap<usize, Instant>,
+}
+
+/// A connection's place among the open ones. Given back when this is dropped, also when
+/// the connection's task panics or is cancelled.
+struct Place {
+    shared: Arc<Shared>,
+    app: EndpointId,
+    connection: Connection,
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.shared.forget(&self.app, &self.connection);
+    }
 }
 
 struct Shared {
@@ -88,24 +110,61 @@ impl Shared {
         self.open.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Takes a place for a new connection, or says no.
-    fn admit(&self, accepted: &Accepted, paired: bool) -> bool {
+    /// Takes a place for a new connection, or says no. Who is unpaired is judged by the
+    /// grants as they are now, so an app that was paired on a connection no longer holds
+    /// one of the places for unpaired apps.
+    fn admit(self: &Arc<Self>, accepted: &Accepted) -> Option<Place> {
+        let now = now();
         let mut open = self.open();
+        let unpaired = || {
+            open.by_app
+                .iter()
+                .filter(|(app, _)| !self.host.has_grant(app, now))
+                .map(|(_, connections)| connections.len())
+                .sum::<usize>()
+        };
         if open.count >= self.limits.connections
-            || (!paired && open.unpaired.len() >= self.limits.unpaired_connections)
             || open.by_app.get(&accepted.app).map_or(0, Vec::len) >= self.limits.connections_per_app
+            || (!self.host.has_grant(&accepted.app, now)
+                && unpaired() >= self.limits.unpaired_connections)
         {
-            return false;
+            return None;
         }
         open.by_app
             .entry(accepted.app)
             .or_default()
             .push(accepted.connection.clone());
         open.count += 1;
-        if !paired {
-            open.unpaired.insert(accepted.connection.stable_id());
+        open.since
+            .insert(accepted.connection.stable_id(), Instant::now());
+        Some(Place {
+            shared: self.clone(),
+            app: accepted.app,
+            connection: accepted.connection.clone(),
+        })
+    }
+
+    /// Closes the connections of apps with no grant that have been here for longer than
+    /// [`ServeLimits::unpaired_life`] with no pairing request waiting for the user.
+    fn close_idle_unpaired(&self, now: u64) {
+        let mut open = self.open();
+        let Open { by_app, since, .. } = &mut *open;
+        for (app, connections) in by_app.iter() {
+            if self.host.has_grant(app, now) {
+                continue;
+            }
+            let waiting = self.host.waits_for_the_user(app, now);
+            for connection in connections {
+                let Some(since) = since.get_mut(&connection.stable_id()) else {
+                    continue;
+                };
+                if waiting {
+                    *since = Instant::now();
+                } else if since.elapsed() > self.limits.unpaired_life {
+                    oml_transport::close(connection);
+                }
+            }
         }
-        true
     }
 
     /// Tells the program to save the state, off the async tasks: the program may write a
@@ -129,8 +188,8 @@ impl Shared {
                 open.by_app.remove(app);
             }
             open.count -= gone;
-            open.unpaired.remove(&connection.stable_id());
         }
+        open.since.remove(&connection.stable_id());
     }
 
     fn close_app(&self, app: &EndpointId) {
@@ -157,6 +216,7 @@ impl Shared {
                     self.close_app(&app);
                 }
             }
+            self.close_idle_unpaired(now);
         }
     }
 
@@ -168,11 +228,15 @@ impl Shared {
         } = accepted.clone();
         // 02 §2.6: an app with no grant, no offer to answer and no pending request gets no
         // answer at all.
-        let paired = self.host.has_grant(&app, now());
-        if !self.host.admits(&app, now()) || !self.admit(&accepted, paired) {
+        let place = if self.host.admits(&app, now()) {
+            self.admit(&accepted)
+        } else {
+            None
+        };
+        let Some(_place) = place else {
             oml_transport::close(&connection);
             return;
-        }
+        };
         let turns = Arc::new(Semaphore::new(self.limits.requests_per_connection));
         loop {
             let Ok(turn) = turns.clone().acquire_owned().await else {
@@ -212,7 +276,6 @@ impl Shared {
                 }
             });
         }
-        self.forget(&app, &connection);
     }
 
     async fn answer(

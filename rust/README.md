@@ -60,7 +60,7 @@ cargo run -p oml-ref-host -- revoke <app id>
 
 A manifest can be 64 KiB, so everything the app declared is cut before it is shown: a name to 80 characters, a purpose or a capability's constraints to 300, an id to 64, each with a note of how many characters are not shown. Control and invisible characters are removed first. At most 12 capabilities are shown, and those not shown can't be approved; at most 8 models are listed for a capability. The host's own lines come last, and again right above the last question, so nothing an app declares can push them off the screen.
 
-The host then asks about each capability, lets you change the two request limits, and last asks you to type the check phrase. Only the phrase approves; anything else refuses. So an approval is always for the request whose phrase is on the screen, which must be the one the app shows. A request is refused if input has ended (the host runs with no terminal) or if nobody answers before the request expires, which is when its offer does.
+The host then asks about each capability, lets you change the two request limits, and last asks you to type the check phrase. Only the phrase approves; anything else refuses. So an approval is always for the request whose phrase is on the screen, which must be the one the app shows. A request is refused if input has ended (the host runs with no terminal) or if nobody answers before the request expires, which is five minutes after its offer does.
 
 While the host runs, type `pair`, `list`, `revoke <app id>`, `save` or `quit`. A revocation closes the app's connections at once and is saved before the next prompt. If the grants file can't be written, the host does not report success: it says that the change holds only while it runs, what a restart would bring back, and to type `save` once the problem is fixed. It repeats that at each prompt, and exits with an error if it stops with the file still behind. `oml-ref-host list` and `oml-ref-host revoke` as commands of their own are for a host that is not running: one program at a time works on a state folder, and a second one is refused.
 
@@ -94,7 +94,7 @@ CI runs exactly this ([the workflow](../.github/workflows/rust.yml)). The host c
 
 ## Limits of the host
 
-The server in `oml-host` (`ServeLimits`): at most 32 connections, 4 from one app and 8 from apps with no grant, so apps that only come to pair can't take the places of paired ones. 8 requests at once on a connection, 10 seconds for a handshake and 30 for a request from its first byte to the end of its answer.
+The server in `oml-host` (`ServeLimits`): at most 32 connections, 4 from one app and 8 from apps with no grant, so apps that only come to pair can't take the places of paired ones. An app holds one of those 8 places only while it has no grant, and its connection is closed after 10 seconds unless a pairing request of its own is waiting for the user. 8 requests at once on a connection, 10 seconds for a handshake and 30 for a request from its first byte to the end of its answer.
 
 Who asks and for what decides how much of a body is read, before any of it is: 64 KiB on the pairing path, the host's limit for an app with a grant, and nothing for anyone else. One byte more is read to tell a body that is too large, and no further.
 

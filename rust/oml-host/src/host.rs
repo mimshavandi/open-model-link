@@ -386,6 +386,16 @@ impl Host {
             || state.pending.iter().any(|p| p.app == *app)
     }
 
+    /// Whether a pairing request of `app` is waiting for the user's decision.
+    pub fn waits_for_the_user(&self, app: &EndpointId, now: u64) -> bool {
+        let mut state = self.state();
+        state.sweep(now);
+        state
+            .pending
+            .iter()
+            .any(|p| p.app == *app && matches!(p.outcome, Outcome::Waiting) && p.expires_at > now)
+    }
+
     /// Whether `app` has a live grant.
     pub fn has_grant(&self, app: &EndpointId, now: u64) -> bool {
         let mut state = self.state();

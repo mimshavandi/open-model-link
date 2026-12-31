@@ -332,13 +332,21 @@ async fn strangers_cannot_take_the_places_of_paired_apps() {
     };
     let running = start(limits).await;
     let client = new_client().await;
-    // Pairing happens on a connection let in without a grant: it holds the one such place.
+    // Pairing happens on a connection let in without a grant. Once the app is paired, the
+    // connection no longer holds the one place for unpaired apps.
     let first = paired(&running, &client).await;
     let host_id = *first.host_id();
     let _offer = running.offer();
 
     let stranger = new_client().await;
-    let refused = match stranger.connect(&host_id, &running.addrs).await {
+    let held = stranger.connect(&host_id, &running.addrs).await.unwrap();
+    assert!(
+        let_in(&held).await,
+        "the place was not given back by pairing"
+    );
+    // The stranger holds it now: a second one is refused.
+    let other = new_client().await;
+    let refused = match other.connect(&host_id, &running.addrs).await {
         Ok(connection) => !let_in(&connection).await,
         Err(_) => true,
     };
@@ -350,24 +358,93 @@ async fn strangers_cannot_take_the_places_of_paired_apps() {
         .call(Method::GET, "/oml/v0/grant", None)
         .await
         .unwrap();
-    let third = client.connect(&host_id, &running.addrs).await.unwrap();
-    third
-        .call(Method::GET, "/oml/v0/grant", None)
-        .await
-        .unwrap();
     assert_eq!(running.server.connections(), 3);
-    let fourth = match client.connect(&host_id, &running.addrs).await {
+    let third = match client.connect(&host_id, &running.addrs).await {
         Ok(connection) => connection
             .call(Method::GET, "/oml/v0/grant", None)
             .await
             .map(|_| ()),
         Err(e) => Err(e),
     };
-    assert!(fourth.is_err(), "a connection past the limit was served");
+    assert!(third.is_err(), "a connection past the limit was served");
     first
         .call(Method::GET, "/oml/v0/grant", None)
         .await
         .unwrap();
+
+    client.close().await;
+    stranger.close().await;
+    other.close().await;
+    running.server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nine_apps_pair_one_after_another_on_connections_that_stay_open() {
+    // Eight places for unpaired apps: a ninth pairing works only if each paired app gave
+    // its place back.
+    let running = start(ServeLimits::default()).await;
+    let mut kept = Vec::new();
+    for _ in 0..9 {
+        let client = new_client().await;
+        let connection = paired(&running, &client).await;
+        running.host.cancel_offers();
+        kept.push((client, connection));
+    }
+    assert_eq!(running.server.connections(), 9);
+    for (_, connection) in &kept {
+        connection
+            .call(Method::GET, "/oml/v0/grant", None)
+            .await
+            .unwrap();
+    }
+    for (client, _) in kept {
+        client.close().await;
+    }
+    running.server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stranger_who_does_not_pair_loses_the_place() {
+    let limits = ServeLimits {
+        unpaired_connections: 1,
+        unpaired_life: Duration::from_millis(300),
+        ..ServeLimits::default()
+    };
+    let running = start(limits).await;
+    let offer = running.offer();
+
+    // A stranger connects and only sends requests that pair nothing.
+    let stranger = new_client().await;
+    let idle = stranger
+        .connect(&offer.host_id, &running.addrs)
+        .await
+        .unwrap();
+    assert!(let_in(&idle).await);
+    assert_eq!(running.server.connections(), 1);
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(running.server.connections(), 0);
+    assert!(!let_in(&idle).await, "the stranger's connection was kept");
+
+    // The place is free: an app pairs, and waits for the user for longer than that life
+    // without being closed.
+    let client = new_client().await;
+    let connection = client.connect_to_offer(&offer, now()).await.unwrap();
+    let pending = connection
+        .pair(&offer, &app_manifest(), now())
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(running.server.connections(), 1);
+    let waiting = running.host.pending(now());
+    running.host.refuse(&waiting[0].pending_id, now()).unwrap();
+    // The outcome is read on the same connection, which then goes too.
+    let state = connection
+        .wait_for_pairing(&pending, Duration::from_millis(20))
+        .await
+        .unwrap();
+    assert!(matches!(state, PairingState::Refused), "{state:?}");
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(running.server.connections(), 0);
 
     client.close().await;
     stranger.close().await;
