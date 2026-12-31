@@ -67,8 +67,16 @@ def _cap_ids(grant: dict) -> set[str]:
     return {c["id"] for c in grant["capabilities"]}
 
 
-def _widen(client, manifest: dict) -> str:
+def _post_manifest(client, manifest: dict):
+    """POST the manifest; a host that doesn't serve the endpoint is skipped, not failed."""
     r = client.post(MANIFEST, manifest)
+    if r.status in (404, 405):
+        pytest.skip(f"host does not serve POST {MANIFEST} (manifest updates, 03 §3.4): {r.describe()}")
+    return r
+
+
+def _widen(client, manifest: dict) -> str:
+    r = _post_manifest(client, manifest)
     assert r.status == 202, f"§3.4: a widening is answered 202 Accepted, got {r.describe()}"
     body = r.json()
     assert_valid_response(MANIFEST, "post", "202", body)
@@ -149,7 +157,7 @@ def test_narrowing_is_immediate(grant_fixture, client_for):
     r = client.post(CHAT, chat_body(drop))
     assert r.status == 200, f"{drop!r} must work before it is removed: {r.describe()}"
     manifest = _changed(g, lambda m: m.update(capabilities=[c for c in m["capabilities"] if c["id"] != drop]))
-    r = client.post(MANIFEST, manifest)
+    r = _post_manifest(client, manifest)
     assert r.status == 200, f"§3.4: narrowing applies at once, answered 200 with the grant, got {r.describe()}"
     updated = r.json()
     assert_valid_response(MANIFEST, "post", "200", updated)

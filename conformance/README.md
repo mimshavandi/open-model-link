@@ -275,15 +275,15 @@ Each item below is also listed as a skipped test in `tests/test_not_covered.py`.
 
 ## Spec questions found
 
-Where the spec text does not say what a host must do, the suite does not guess. It skips the check, or checks only what the text says. Questions found this way are filed as issues, and the suite follows the spec text until they are settled. These are open, found while writing the limits, window and manifest update checks; they are not yet filed:
+Where the spec text does not say what a host must do, the suite does not guess. It skips the check, or checks only what the text says. Questions found this way are filed as issues, and the suite follows the spec text until they are settled. These are open, found while writing the limits, window and manifest update checks, and filed as #60 to #66:
 
-- **Short requests** (05 §5.4): which requests count toward `requests_per_minute` and `max_concurrent_requests` (model requests only, or reads such as `GET /oml/v0/queue` too), and whether the minute is sliding or fixed. The tests send only chat requests, and send enough for either kind of minute.
-- **`max_job_hours`** (05 §5.4): how a host estimates a job's length before accepting it, what it does with no estimate, and whether a job that runs past the limit is stopped. The stub accepts a job it can't estimate.
-- **`long_jobs_paused_reason`** (04 §4.3) is one value for the host, but `run_on_battery` is per app, so on battery one app's jobs may pause while another's run. Not tested.
-- **`manifest_digest` after a narrowing** (01 §1.5): the digest is of "the manifest the user approved", and the user doesn't approve a narrowing. Not tested.
-- **An unchanged manifest** is neither narrowing nor widening as 03 §3.4 is written. The stub treats it as narrowing.
-- **"Everything else is widening"** (03 §3.4) makes a change to `app.version`, `app.url` or `required` need fresh consent, which may not be intended. Not tested.
-- **Readings from the state table** the tests rest on: a job held by a closed window is `paused` with `scheduled` rather than `queued`; a job under way starts no further segment once the host goes on battery; a request waiting in the queue counts as in flight.
+- **Short requests** (05 §5.4) (#60): which requests count toward `requests_per_minute` and `max_concurrent_requests` (model requests only, or reads such as `GET /oml/v0/queue` too), and whether the minute is sliding or fixed. The tests send only chat requests, and send enough for either kind of minute.
+- **`max_job_hours`** (05 §5.4) (#61): how a host estimates a job's length before accepting it, what it does with no estimate, and whether a job that runs past the limit is stopped. The stub accepts a job it can't estimate.
+- **`long_jobs_paused_reason`** (04 §4.3) (#62) is one value for the host, but `run_on_battery` is per app, so on battery one app's jobs may pause while another's run. Not tested.
+- **`manifest_digest` after a narrowing** (01 §1.5) (#63): the digest is of "the manifest the user approved", and the user doesn't approve a narrowing. Not tested.
+- **An unchanged manifest** (#64) is neither narrowing nor widening as 03 §3.4 is written. The stub treats it as narrowing.
+- **"Everything else is widening"** (03 §3.4) (#65) makes a change to `app.version`, `app.url` or `required` need fresh consent, which may not be intended. Not tested.
+- **Readings from the state table** (#66) the tests rest on: a job held by a closed window is `paused` with `scheduled` rather than `queued`; a job under way starts no further segment once the host goes on battery; a request waiting in the queue counts as in flight.
 
 ## Layout
 
