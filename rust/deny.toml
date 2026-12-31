@@ -30,6 +30,43 @@ allow = ["Apache-2.0", "MIT", "MIT-0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "U
 crate = "webpki-roots@1.0.12"
 allow = ["CDLA-Permissive-2.0"]
 
+# UniFFI writes the Swift and Kotlin bindings for oml-client-ffi. Its crates are under
+# MPL-2.0, a file-level copyleft licence: used unchanged, it asks nothing of the code that
+# uses them; a change to one of UniFFI's own files would have to be published. Allowed for
+# these crates at this version only, not MPL-2.0 in general; a new version needs a new look.
+# uniffi_bindgen and uniffi_udl are in the tool that writes the bindings, not in an app.
+[[licenses.exceptions]]
+crate = "uniffi@0.32.2"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "uniffi_bindgen@0.32.2"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "uniffi_core@0.32.2"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "uniffi_internal_macros@0.32.2"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "uniffi_macros@0.32.2"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "uniffi_meta@0.32.2"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "uniffi_pipeline@0.32.2"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "uniffi_udl@0.32.2"
+allow = ["MPL-2.0"]
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
