@@ -127,6 +127,8 @@ public actor PairedHosts {
     private var busy: [String: String] = [:]
     private var answers: [String: ChatAnswer] = [:]
     private var stopped: Set<String> = []
+    /// Hosts that `forget` is removing: no chat starts with them meanwhile.
+    private var forgetting: Set<String> = []
     /// Chats stopped by name before they began here: a stop can overtake its chat. The
     /// oldest goes first when there are too many, so a recent stop is never lost.
     private var stoppedEarlier: [String] = []
@@ -271,13 +273,25 @@ public actor PairedHosts {
     // MARK: Forgetting
 
     /// Removes the host and its key from this device. First asks the host to end the grant,
-    /// which needs the host to be reachable. True when the host confirmed; with false, the
-    /// host still lists the app until its user revokes it there.
+    /// which needs the host to be reachable: with the host off or on another network, that
+    /// takes up to the connect wait (10 seconds) before the host is removed, so show that
+    /// something is happening. True when the host confirmed; with false, the host still
+    /// lists the app until its user revokes it there.
+    ///
+    /// A chat with the host that is running, or still connecting, is stopped and returns
+    /// as stopped; a chat that would start meanwhile is refused (`not_paired`). A host that
+    /// is not in the list is `not_paired`, also when it was just forgotten; a second
+    /// `forget` while one runs is `invalid_input`.
     @discardableResult
     public func forget(hostId: String) async throws -> Bool {
         // A list that cannot be read fails here, with the key and the grant untouched.
-        _ = try saved()
-        answers[hostId]?.cancel()
+        guard try saved().contains(where: { $0.id == hostId }) else { throw Self.notPaired }
+        guard !forgetting.contains(hostId) else {
+            throw HostError(code: "invalid_input", message: "This host is already being forgotten.")
+        }
+        forgetting.insert(hostId)
+        defer { forgetting.remove(hostId) }
+        stopChat(hostId: hostId)
         var told = false
         var mayConnectAgain = open[hostId] != nil
         while true {
@@ -330,6 +344,7 @@ public actor PairedHosts {
         onDelta: @Sendable (_ piece: String, _ soFar: String) -> Void,
         onWaiting: @Sendable (_ position: UInt64?, _ estimatedWaitMs: UInt64?) -> Void
     ) async throws -> ChatOutcome {
+        guard !forgetting.contains(hostId) else { throw Self.notPaired }
         guard busy[hostId] == nil else {
             throw HostError(code: "invalid_input", message: "A chat with this host is already running.")
         }
@@ -372,6 +387,10 @@ public actor PairedHosts {
                 throw HostError(error)
             }
         }
+    }
+
+    private static var notPaired: HostError {
+        HostError(code: "not_paired", message: "This app is not paired with that host.", needsPairingAgain: true)
     }
 
     /// Stopped before the host began to answer.
