@@ -184,7 +184,13 @@ export type Oml = {
   hosts(): Promise<Host[]>;
   /**
    * Removes the host and its key from the phone. `toldHost` is false when the host could
-   * not be reached: it then still lists the app until its user revokes it there.
+   * not be reached: it then still lists the app until its user revokes it there. Reaching
+   * the host comes first, so this takes up to the 10-second connect wait with the host off
+   * or on another network, and up to the 30-second response wait with a host that is
+   * reached but doesn't answer: show that something is happening. A chat with the host that is
+   * running or connecting comes back stopped, and one started meanwhile is refused
+   * (`not_paired`). A host that is not paired (or already forgotten) is `not_paired`; a
+   * second `forget` of the same host while one runs is `invalid_input`.
    */
   forget(hostId: string): Promise<{ toldHost: boolean }>;
   /**
