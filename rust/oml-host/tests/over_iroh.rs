@@ -1,0 +1,307 @@
+//! A host served over iroh on loopback, and the client crate as the app: pairing to a grant,
+//! the Core endpoints, and the server's rules on who gets an answer and for how long.
+
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use http::Method;
+use oml_client::{Client, ClientError, PairingState, needs_pairing_again};
+use oml_host::{Approval, Host, HostConfig, Limits, Model, Saved, ServeLimits, Server};
+use oml_proto::error::ErrorType;
+use oml_proto::manifest::{self, Manifest, V01_TYPES};
+use oml_proto::offer::Offer;
+use oml_transport::Role;
+use serde_json::json;
+
+const MANIFEST: &str = r#"{"oml":"0.1","app":{"name":"Test App"},"purpose":"Tests.",
+    "capabilities":[{"id":"writer","type":"chat","purpose":"Writes."}]}"#;
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+fn app_manifest() -> Manifest {
+    manifest::parse(MANIFEST.as_bytes(), V01_TYPES).unwrap()
+}
+
+struct Running {
+    host: Arc<Host>,
+    server: Server,
+    addrs: Vec<SocketAddr>,
+    saved: Arc<Mutex<Vec<Saved>>>,
+}
+
+impl Running {
+    fn offer(&self) -> Offer {
+        self.host.new_offer(now(), 300, self.addrs.clone()).unwrap()
+    }
+}
+
+async fn start(limits: ServeLimits) -> Running {
+    let key = oml_transport::generate_key();
+    let endpoint = oml_transport::bind(Role::Host, &key, &["127.0.0.1:0".parse().unwrap()])
+        .await
+        .unwrap();
+    let addrs = endpoint.bound_sockets();
+    let models: Vec<Model> =
+        serde_json::from_value(json!([{"id": "small", "type": "chat"}])).unwrap();
+    let config = HostConfig {
+        host_id: oml_transport::id_of(&endpoint),
+        name: "Test Host".into(),
+        implementation_name: "oml-host tests".into(),
+        implementation_version: "0".into(),
+        models,
+        max_request_bytes: 1024,
+    };
+    let host = Arc::new(Host::new(config, Saved::default()).unwrap());
+    let saved = Arc::new(Mutex::new(Vec::new()));
+    let sink = saved.clone();
+    let server = Server::start(host.clone(), endpoint, limits, move |state| {
+        sink.lock().unwrap().push(state);
+    });
+    Running {
+        host,
+        server,
+        addrs,
+        saved,
+    }
+}
+
+async fn new_client() -> Client {
+    Client::new(&oml_client::generate_key()).await.unwrap()
+}
+
+/// Pairs `client` with the host, with the user approving, and returns the connection.
+async fn paired(running: &Running, client: &Client) -> oml_client::HostConnection {
+    let offer = running.offer();
+    let connection = client.connect_to_offer(&offer, now()).await.unwrap();
+    let pending = connection
+        .pair(&offer, &app_manifest(), now())
+        .await
+        .unwrap();
+    let waiting = running.host.pending(now());
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].phrase, pending.phrase);
+    let approval = Approval {
+        capabilities: BTreeMap::from([("writer".to_owned(), vec!["small".to_owned()])]),
+        limits: Limits::default(),
+        expires_at: None,
+    };
+    running
+        .host
+        .approve(&waiting[0].pending_id, approval, now())
+        .unwrap();
+    let state = connection
+        .wait_for_pairing(&pending, Duration::from_millis(20))
+        .await
+        .unwrap();
+    assert!(matches!(state, PairingState::Approved(_)), "{state:?}");
+    connection
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_pairs_and_uses_the_core_endpoints() {
+    let running = start(ServeLimits::default()).await;
+    let client = new_client().await;
+    let connection = paired(&running, &client).await;
+
+    let grant = connection
+        .call(Method::GET, "/oml/v0/grant", None)
+        .await
+        .unwrap();
+    assert_eq!(grant.json["app_id"], client.id().to_string());
+    assert_eq!(grant.json["capabilities"][0]["models"], json!(["small"]));
+    let host = connection
+        .call(Method::GET, "/oml/v0/host", None)
+        .await
+        .unwrap();
+    assert_eq!(host.json["name"], "Test Host");
+    assert_eq!(host.json["profiles"], json!(["core"]));
+    let models = connection
+        .call(Method::GET, "/v1/models", None)
+        .await
+        .unwrap();
+    assert_eq!(models.json["data"][0]["id"], "small");
+
+    // Errors come back typed, with the Allow header's rule kept by the state machine.
+    let error = connection
+        .call(Method::GET, "/nowhere", None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, ClientError::Api(e) if e.kind == ErrorType::UnknownEndpoint),
+        "{error:?}"
+    );
+    // A body longer than the host reads is refused, not read to its end.
+    let big = json!({"x": "y".repeat(100_000)});
+    let error = connection
+        .call(Method::DELETE, "/oml/v0/grant", Some(&big))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, ClientError::Api(e) if e.kind == ErrorType::PayloadTooLarge),
+        "{error:?}"
+    );
+
+    client.close().await;
+    running.server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_with_no_business_gets_no_answer() {
+    let running = start(ServeLimits::default()).await;
+    let stranger = new_client().await;
+    let host_id = running.host.new_offer(now(), 300, vec![]).unwrap().host_id;
+    running.host.cancel_offers();
+
+    // No grant, no offer open, nothing pending: the connection is closed, whatever is asked.
+    let outcome = match stranger.connect(&host_id, &running.addrs).await {
+        Ok(connection) => connection
+            .call(Method::GET, "/oml/v0/host", None)
+            .await
+            .map(|_| ()),
+        Err(e) => Err(e),
+    };
+    let error = outcome.unwrap_err();
+    assert!(
+        matches!(
+            error,
+            ClientError::ClosedByHost | ClientError::Unreachable(_)
+        ),
+        "{error:?}"
+    );
+
+    // With an offer open the app may come, but only for pairing: anything else is closed
+    // without an answer.
+    let _offer = running.offer();
+    let connection = stranger.connect(&host_id, &running.addrs).await.unwrap();
+    let error = connection
+        .call(Method::GET, "/oml/v0/grant", None)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, ClientError::ClosedByHost), "{error:?}");
+
+    stranger.close().await;
+    running.server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_grant_that_ends_closes_the_apps_connections() {
+    let running = start(ServeLimits::default()).await;
+
+    // The app ends its own grant: answered, then closed; later requests get grant_revoked.
+    let client = new_client().await;
+    let connection = paired(&running, &client).await;
+    connection
+        .call(Method::DELETE, "/oml/v0/grant", None)
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert_eq!(running.server.connections(), 0);
+    let host_id = *connection.host_id();
+    let again = client.connect(&host_id, &running.addrs).await.unwrap();
+    let error = again
+        .call(Method::GET, "/oml/v0/grant", None)
+        .await
+        .unwrap_err();
+    assert!(needs_pairing_again(&error), "{error:?}");
+    client.close().await;
+
+    // The user revokes: the program calls revoke and close_app, and the app is cut off.
+    let client = new_client().await;
+    let connection = paired(&running, &client).await;
+    assert!(running.host.revoke(&client.id(), now()));
+    running.server.close_app(&client.id());
+    let error = connection
+        .call(Method::GET, "/oml/v0/grant", None)
+        .await
+        .unwrap_err();
+    assert!(needs_pairing_again(&error), "{error:?}");
+    client.close().await;
+
+    // The change the server made itself (the app ending its grant) was handed over to be
+    // saved; what the program did through the host's own calls is the program's to save.
+    let saved = running.saved.lock().unwrap().clone();
+    assert_eq!(saved.len(), 1);
+    assert!(saved[0].grants.is_empty());
+    assert_eq!(saved[0].ended.len(), 1);
+    assert_eq!(running.host.saved().ended.len(), 2);
+    running.server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_keeps_to_its_limits() {
+    let limits = ServeLimits {
+        connections_per_app: 1,
+        request: Duration::from_millis(400),
+        ..ServeLimits::default()
+    };
+    let running = start(limits).await;
+    let client = new_client().await;
+    let connection = paired(&running, &client).await;
+    let host_id = *connection.host_id();
+
+    // A second connection from the same app is one too many.
+    let second = client.connect(&host_id, &running.addrs).await;
+    let outcome = match second {
+        Ok(second) => second
+            .call(Method::GET, "/oml/v0/grant", None)
+            .await
+            .map(|_| ()),
+        Err(e) => Err(e),
+    };
+    assert!(outcome.is_err());
+    // The first is untouched.
+    connection
+        .call(Method::GET, "/oml/v0/grant", None)
+        .await
+        .unwrap();
+
+    // A request that doesn't arrive within the time for one is dropped: the stream ends
+    // with no answer, and the connection stays.
+    let offer = running.offer();
+    let key = oml_transport::generate_key();
+    let slow = oml_transport::bind(Role::App, &key, &[]).await.unwrap();
+    let raw = oml_transport::connect(
+        &slow,
+        &offer.host_id,
+        &running.addrs,
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    let (mut send, mut recv) = raw.open_bi().await.unwrap();
+    send.write_all(b"POST /oml/v0/pair HTTP/1.1\r\nContent-Length: 10\r\n\r\n12345")
+        .await
+        .unwrap();
+    let started = std::time::Instant::now();
+    let answer = tokio::time::timeout(Duration::from_secs(5), recv.read_to_end(4096))
+        .await
+        .expect("the host gives up on the request");
+    assert!(answer.map_or(true, |bytes| bytes.is_empty()));
+    assert!(
+        started.elapsed() >= Duration::from_millis(300),
+        "{:?}",
+        started.elapsed()
+    );
+    // The same connection still takes a request.
+    let (mut send, mut recv) = raw.open_bi().await.unwrap();
+    send.write_all(b"GET /oml/v0/pair HTTP/1.1\r\n\r\n")
+        .await
+        .unwrap();
+    let answer = recv.read_to_end(4096).await.unwrap();
+    assert!(
+        answer.starts_with(b"HTTP/1.1 405"),
+        "{}",
+        String::from_utf8_lossy(&answer)
+    );
+    slow.close().await;
+
+    client.close().await;
+    running.server.shutdown().await;
+}

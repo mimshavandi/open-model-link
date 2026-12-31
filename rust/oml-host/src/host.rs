@@ -368,6 +368,11 @@ impl Host {
         self.state().offers.clear();
     }
 
+    /// The largest request body the host reads ([`HostConfig::max_request_bytes`]).
+    pub fn max_request_bytes(&self) -> usize {
+        self.config.max_request_bytes
+    }
+
     /// Whether a connection from `app` is kept at all (02 §2.6). False means: close it at
     /// once, without an answer.
     pub fn admits(&self, app: &EndpointId, now: u64) -> bool {
