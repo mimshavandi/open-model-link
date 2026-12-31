@@ -13,6 +13,7 @@ First public draft:
 - jobs and queue semantics;
 - security and privacy, conformance profiles and open questions;
 - JSON Schema for the manifest and an OpenAPI 3.1 description of the API.
+- pairing test vectors (`conformance/fixtures/vectors/pairing.json`) for the offer, the proof, `manifest_digest` and the check phrase, checked by the suite and by the Rust crate.
 - a first conformance test suite (`conformance/`): static manifest and schema checks, and part of the Core and Chat profiles against a host in test mode, over a loopback test binding that is not part of the protocol.
 
 Proposed clarifications before release:

@@ -1,0 +1,148 @@
+{
+  "about": "Test vectors for pairing (spec/01-pairing.md §1.2, §1.3, §1.5). Every value is written as it is on the wire: ids in lowercase hex, the secret and nonce_h in base64url without padding; ids here are arbitrary 32-byte values, where real ones are Ed25519 public keys. manifest_jcs is the RFC 8785 form of manifest, manifest_digest its SHA-256, proof the HMAC-SHA-256 of §1.3 step 2 in base64url without padding, check_phrase the phrase of §1.3 step 5.",
+  "pairing": [
+    {
+      "description": "The suite's chat-minimal manifest; ids are the bytes 0x00..0x1f and 0x20..0x3f.",
+      "host_id": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "app_id": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+      "secret": "AAECAwQFBgcICQoLDA0ODw",
+      "manifest": {
+        "oml": "0.1",
+        "app": {
+          "name": "Fixture App"
+        },
+        "purpose": "A manifest fixture for the conformance suite.",
+        "capabilities": [
+          {
+            "id": "chat",
+            "type": "chat",
+            "purpose": "Answers questions."
+          }
+        ]
+      },
+      "nonce_h": "ZGVmZ2hpamtsbW5vcHFycw",
+      "manifest_jcs": "{\"app\":{\"name\":\"Fixture App\"},\"capabilities\":[{\"id\":\"chat\",\"purpose\":\"Answers questions.\",\"type\":\"chat\"}],\"oml\":\"0.1\",\"purpose\":\"A manifest fixture for the conformance suite.\"}",
+      "manifest_digest": "1c1e7b9342f20701678e0179e6532e44f7a9a20e2b0db71f323006cd72a6f995",
+      "proof": "7J_NzFew2fk_9OCofLe0iuhBruSd6zTBZnaI43O8n54",
+      "check_phrase": "729 449"
+    },
+    {
+      "description": "Non-ASCII text, escapes, and constraint names whose UTF-16 order differs from code point order (JCS sorts by UTF-16 code units).",
+      "host_id": "730824d7d85c9576d9c5e86a0c44c23212eea529d4bf73e08c465ed6951054a3",
+      "app_id": "3350bb8d01c629c9c07926c01236e49009e3edef0a9c17bb6898c90256066207",
+      "secret": "px6KMXJKWDrze69A7ZQ5sQ",
+      "manifest": {
+        "purpose": "Writes \"scripts\" with a backslash \\ and a tab\there.",
+        "oml": "0.1",
+        "capabilities": [
+          {
+            "type": "chat",
+            "id": "writer",
+            "purpose": "Drafts stories.",
+            "required": true,
+            "constraints": {
+              "min_context_tokens": 8192,
+              "languages": [
+                "de",
+                "fa"
+              ],
+              "x-ﬁle": 1,
+              "x-😀": 2,
+              "x-é": 3,
+              "x-z": 4
+            }
+          }
+        ],
+        "app": {
+          "name": "Café Ünïcode 写作 😀",
+          "developer": "Example Developer"
+        }
+      },
+      "nonce_h": "eh5A6dMYLTlOmG8JCQAZGQ",
+      "manifest_jcs": "{\"app\":{\"developer\":\"Example Developer\",\"name\":\"Café Ünïcode 写作 😀\"},\"capabilities\":[{\"constraints\":{\"languages\":[\"de\",\"fa\"],\"min_context_tokens\":8192,\"x-é\":3,\"x-z\":4,\"x-😀\":2,\"x-ﬁle\":1},\"id\":\"writer\",\"purpose\":\"Drafts stories.\",\"required\":true,\"type\":\"chat\"}],\"oml\":\"0.1\",\"purpose\":\"Writes \\\"scripts\\\" with a backslash \\\\ and a tab\\there.\"}",
+      "manifest_digest": "5b04ca5704e833009e7aa27a9c17ca3242caa5ff15b60eba556a61bae4748622",
+      "proof": "rf8uiSVA1FetVCYjy4Tfw4yWeeSalXpP545PME5NlpI",
+      "check_phrase": "599 623"
+    },
+    {
+      "description": "A check phrase with leading zeros.",
+      "host_id": "b6ec7b443ca9e637c4d8776b4d95d25957a4c85729588df5e83b86638e01e049",
+      "app_id": "478362d8dff0e93fbb27578cb6a8b73c4806d0b9a36d7ba9a87e4eafe276068a",
+      "secret": "PQK-3FOyHNxHVf8Yuh2ykQ",
+      "manifest": {
+        "oml": "0.1",
+        "app": {
+          "name": "Fixture App"
+        },
+        "purpose": "A manifest fixture for the conformance suite.",
+        "capabilities": [
+          {
+            "id": "chat",
+            "type": "chat",
+            "purpose": "Answers questions."
+          }
+        ]
+      },
+      "nonce_h": "SM8D-eKOfK22KAKRmoyJUw",
+      "manifest_jcs": "{\"app\":{\"name\":\"Fixture App\"},\"capabilities\":[{\"id\":\"chat\",\"purpose\":\"Answers questions.\",\"type\":\"chat\"}],\"oml\":\"0.1\",\"purpose\":\"A manifest fixture for the conformance suite.\"}",
+      "manifest_digest": "1c1e7b9342f20701678e0179e6532e44f7a9a20e2b0db71f323006cd72a6f995",
+      "proof": "Y5zywwqAonO0iFK0j-F61Q3JAP2yaxPzz-IFpTbBrPs",
+      "check_phrase": "004 010"
+    }
+  ],
+  "offers": {
+    "valid": [
+      {
+        "uri": "oml:pair?v=0.1&h=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f&s=AAECAwQFBgcICQoLDA0ODw&e=1767225600",
+        "host_id": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "secret": "AAECAwQFBgcICQoLDA0ODw",
+        "expires_at": 1767225600,
+        "addrs": [],
+        "relay": null,
+        "name": null
+      },
+      {
+        "uri": "oml:pair?v=0.1&h=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f&s=AAECAwQFBgcICQoLDA0ODw&e=1767225600&a=192.168.1.20%3A51820&a=%5Bfe80%3A%3A1%5D%3A51820&n=Study%20Mac%20%E2%80%93%20%C3%BC&x-later=ignored",
+        "host_id": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "secret": "AAECAwQFBgcICQoLDA0ODw",
+        "expires_at": 1767225600,
+        "addrs": [
+          "192.168.1.20:51820",
+          "[fe80::1]:51820"
+        ],
+        "relay": null,
+        "name": "Study Mac – ü"
+      }
+    ],
+    "invalid": [
+      {
+        "uri": "oml:pair?h=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f&s=AAECAwQFBgcICQoLDA0ODw&e=1767225600",
+        "why": "no v"
+      },
+      {
+        "uri": "oml:pair?v=0.1&h=000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F&s=AAECAwQFBgcICQoLDA0ODw&e=1767225600",
+        "why": "h is not lowercase hex"
+      },
+      {
+        "uri": "oml:pair?v=0.1&h=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f&s=AAECAwQFBgcICQoLDA0ODw&e=1767225600&h=ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "why": "h appears twice"
+      },
+      {
+        "uri": "oml:pair?v=0.1&h=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f&s=AAECAwQFBgcICQoLDA0ODw=&e=1767225600",
+        "why": "s has padding"
+      },
+      {
+        "uri": "oml:pair?v=0.1&h=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f&s=AAECAwQFBgcICQoLDA0OD&e=1767225600",
+        "why": "s is not 16 bytes"
+      },
+      {
+        "uri": "oml:pair?v=0.1&h=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f&s=AAECAwQFBgcICQoLDA0ODw",
+        "why": "no e"
+      },
+      {
+        "uri": "oml:pair?v=0.1&h=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f&s=AAECAwQFBgcICQoLDA0ODw&e=1767225600&n=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "why": "n is longer than 64 characters"
+      }
+    ]
+  }
+}
