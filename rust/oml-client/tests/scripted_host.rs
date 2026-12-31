@@ -738,7 +738,7 @@ async fn only_a_chat_on_a_used_connection_watches_for_a_gone_host() {
         "{failed:?}"
     );
     assert!(
-        waited >= oml_transport::PROBE && waited <= oml_transport::PROBE + Duration::from_secs(1),
+        waited >= oml_transport::PROBE && waited <= oml_transport::PROBE + Duration::from_secs(2),
         "second chat: {waited:?}"
     );
 

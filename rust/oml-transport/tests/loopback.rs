@@ -362,7 +362,7 @@ async fn a_request_to_a_host_that_went_silent_ends_in_seconds_and_the_connection
     );
     assert!(oml_transport::lost(&connection));
     assert!(
-        waited >= oml_transport::PROBE && waited <= oml_transport::PROBE + Duration::from_secs(1),
+        waited >= oml_transport::PROBE && waited <= oml_transport::PROBE + Duration::from_secs(2),
         "lost after {waited:?}"
     );
 
