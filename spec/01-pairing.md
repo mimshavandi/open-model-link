@@ -70,6 +70,8 @@ Unknown parameters MUST be ignored. An offer with neither `a` nor `r` is valid o
 6. **The user approves on the host.** The host shows ([§1.4](#14-the-approval-screen)) the app's declared name, the check phrase, and what the manifest asks for. The user compares the phrase with the one on the app, chooses which models to allow for each capability, sets limits, and approves or refuses.
 7. **The app learns the outcome** by polling `GET /oml/v0/pair/{pending_id}` on any connection with the same key. It answers `pending`, `approved` (with the grant, §1.5), `refused` or `expired`. The app may abandon the request with `DELETE /oml/v0/pair/{pending_id}`, and the host then removes it from its approval screen. A pending request expires 5 minutes after the offer's expiry.
 
+Test vectors for the offer, the proof, `manifest_digest` and the check phrase are in [conformance/fixtures/vectors/pairing.json](../conformance/fixtures/vectors/pairing.json).
+
 If the host answers `offer_used` in step 3, another device used the offer first. The app MUST tell the user so, and SHOULD tell them to refuse the pending request on the host.
 
 ## 1.4 The approval screen
