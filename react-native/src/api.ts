@@ -203,7 +203,8 @@ export type Oml = {
    * Removes every host and key of this app from the phone, for a list of hosts that can't be
    * read (`storage`), which nothing else mends. Call it only after the person agreed: no host
    * is told, so each still lists the app until its user revokes it there. Rejects with
-   * `invalid_input` while a pairing runs; running chats are stopped.
+   * `invalid_input` while a pairing runs; running chats are stopped, and a chat started
+   * meanwhile fails with `not_paired`.
    */
   forgetAll(): Promise<void>;
   /**
