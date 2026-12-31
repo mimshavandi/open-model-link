@@ -74,7 +74,7 @@ fn offer_vectors() {
     for case in doc["offers"]["valid"].as_array().unwrap() {
         let offer = Offer::parse(case["uri"].as_str().unwrap()).unwrap();
         assert_eq!(offer.host_id, id(&case["host_id"]));
-        assert_eq!(offer.secret, secret(&case["secret"]));
+        assert_eq!(offer.secret.as_bytes(), secret(&case["secret"]).as_bytes());
         assert_eq!(offer.expires_at, case["expires_at"].as_u64().unwrap());
         let addrs: Vec<String> = offer.addrs.iter().map(ToString::to_string).collect();
         assert_eq!(serde_json::json!(addrs), case["addrs"]);

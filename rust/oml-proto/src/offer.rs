@@ -4,16 +4,25 @@
 use std::fmt;
 use std::net::SocketAddr;
 
+use zeroize::{Zeroize, ZeroizeOnDrop};
+
 use crate::{EndpointId, encoding};
 
 const PREFIX: &str = "oml:pair?";
 const VERSION: &str = "0.1";
 /// The longest host name, in characters after percent-decoding (§1.2).
 pub const MAX_NAME_CHARS: usize = 64;
+/// The longest offer text this implementation reads, in bytes. The spec sets no limit; a QR
+/// code holds less than this, and an offer with every field is a few hundred bytes.
+pub const MAX_OFFER_BYTES: usize = 2048;
+/// The most `a` addresses this implementation reads. The spec sets no limit.
+pub const MAX_ADDRS: usize = 16;
 
 /// The one-time pairing secret: 16 bytes, base64url without padding in the offer (§1.2).
-/// Its `Debug` output never shows the value.
-#[derive(Clone, PartialEq, Eq)]
+/// Its `Debug` output never shows the value, its memory is cleared when it is dropped, and it
+/// can't be compared with `==`: a host checks the proof ([`crate::pairing::verify_proof`]),
+/// never the secret itself.
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct PairingSecret([u8; 16]);
 
 impl PairingSecret {
@@ -35,7 +44,7 @@ impl fmt::Debug for PairingSecret {
 
 /// A parsed pairing offer. Parsing checks the format only; whether it has expired depends on
 /// the clock, see [`Offer::is_expired`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Offer {
     pub host_id: EndpointId,
     pub secret: PairingSecret,
@@ -63,6 +72,10 @@ pub enum OfferError {
     Invalid(&'static str),
     #[error("the host name is longer than {MAX_NAME_CHARS} characters")]
     NameTooLong,
+    #[error("the offer is longer than {MAX_OFFER_BYTES} bytes")]
+    TooLong,
+    #[error("the offer has more than {MAX_ADDRS} addresses")]
+    TooManyAddrs,
 }
 
 impl Offer {
@@ -71,6 +84,9 @@ impl Offer {
     /// an offer can't change which host it names.
     pub fn parse(text: &str) -> Result<Self, OfferError> {
         let query = text.strip_prefix(PREFIX).ok_or(OfferError::NotAnOffer)?;
+        if text.len() > MAX_OFFER_BYTES {
+            return Err(OfferError::TooLong);
+        }
         let mut version = None;
         let mut host = None;
         let mut secret = None;
@@ -89,6 +105,9 @@ impl Offer {
                 "r" => &mut relay,
                 "n" => &mut name,
                 "a" => {
+                    if addrs.len() == MAX_ADDRS {
+                        return Err(OfferError::TooManyAddrs);
+                    }
                     let addr = percent_decode(raw).ok_or(OfferError::Invalid("a"))?;
                     addrs.push(addr.parse().map_err(|_| OfferError::Invalid("a"))?);
                     continue;
@@ -114,6 +133,9 @@ impl Offer {
             .ok_or(OfferError::Invalid("s"))?;
         let expires_at = parse_decimal(&expiry.ok_or(OfferError::Missing("e"))?)
             .ok_or(OfferError::Invalid("e"))?;
+        if relay.as_deref().is_some_and(|r| !is_relay_url(r)) {
+            return Err(OfferError::Invalid("r"));
+        }
         if name
             .as_ref()
             .is_some_and(|n| n.chars().count() > MAX_NAME_CHARS)
@@ -169,6 +191,37 @@ fn static_key(key: &str) -> &'static str {
         "r" => "r",
         _ => "n",
     }
+}
+
+/// The shape of a relay URL: `https://`, a host name or IP literal, an optional port and path;
+/// no user name, no spaces or control characters. (iroh relays are reached over HTTPS.)
+fn is_relay_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host_ok = match authority.strip_prefix('[') {
+        Some(v6) => v6.split_once(']').is_some_and(|(addr, port)| {
+            addr.parse::<std::net::Ipv6Addr>().is_ok()
+                && (port.is_empty() || port.strip_prefix(':').is_some_and(is_port))
+        }),
+        None => {
+            let (name, port) = match authority.rsplit_once(':') {
+                Some((name, port)) => (name, Some(port)),
+                None => (authority, None),
+            };
+            !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
+                && port.is_none_or(is_port)
+        }
+    };
+    host_ok && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+fn is_port(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) && text.parse::<u16>().is_ok()
 }
 
 /// Plain decimal digits only: no sign, no spaces.
@@ -248,7 +301,6 @@ mod tests {
         assert_eq!(offer.relay.as_deref(), Some("https://relay.example"));
         assert_eq!(offer.name.as_deref(), Some("Study Mac – ü"));
         assert_eq!(offer.to_uri(), text);
-        assert_eq!(Offer::parse(&offer.to_uri()).unwrap(), offer);
     }
 
     #[test]
@@ -264,7 +316,22 @@ mod tests {
 
     #[test]
     fn bad_offers_are_refused_with_the_reason() {
+        let enc = |relay: &str| format!("{}&r={}", minimal(), percent_encode(relay));
         let cases = [
+            (
+                format!("{}&x={}", minimal(), "x".repeat(MAX_OFFER_BYTES)),
+                OfferError::TooLong,
+            ),
+            (
+                format!("{}{}", minimal(), "&a=10.0.0.1:1".repeat(MAX_ADDRS + 1)),
+                OfferError::TooManyAddrs,
+            ),
+            (enc("http://relay.example"), OfferError::Invalid("r")),
+            (enc("https://user@relay.example"), OfferError::Invalid("r")),
+            (enc("https://"), OfferError::Invalid("r")),
+            (enc("https://relay.example:99999"), OfferError::Invalid("r")),
+            (enc("https://relay.example/a b"), OfferError::Invalid("r")),
+            (enc("https://[::1"), OfferError::Invalid("r")),
             (
                 format!("oml:pairing?v=0.1&h={H}&s={S}&e=1"),
                 OfferError::NotAnOffer,
@@ -320,8 +387,23 @@ mod tests {
             ),
         ];
         for (text, want) in cases {
-            assert_eq!(Offer::parse(&text), Err(want), "{text}");
+            assert_eq!(Offer::parse(&text).unwrap_err(), want, "{text}");
         }
+    }
+
+    #[test]
+    fn relay_urls_with_a_port_a_path_or_an_ip_literal_are_read() {
+        for relay in [
+            "https://relay.example",
+            "https://relay.example:8443/x",
+            "https://[2001:db8::1]:443",
+            "https://192.0.2.7",
+        ] {
+            let text = format!("{}&r={}", minimal(), percent_encode(relay));
+            assert_eq!(Offer::parse(&text).unwrap().relay.as_deref(), Some(relay));
+        }
+        let most = format!("{}{}", minimal(), "&a=10.0.0.1:1".repeat(MAX_ADDRS));
+        assert_eq!(Offer::parse(&most).unwrap().addrs.len(), MAX_ADDRS);
     }
 
     #[test]

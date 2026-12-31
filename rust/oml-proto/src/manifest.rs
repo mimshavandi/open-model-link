@@ -45,9 +45,17 @@ impl Manifest {
     }
 }
 
+/// The largest pairing request body, in bytes (§1.3 step 3). A manifest travels inside that
+/// body, so a longer one can never be accepted.
+pub const MAX_PAIR_BODY_BYTES: usize = 64 * 1024;
+
 /// Which check refused the manifest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Check {
+    /// Longer than [`MAX_PAIR_BODY_BYTES`]. A host answers `payload_too_large` for a pairing
+    /// body over the limit before it reads the manifest (§4.9, order of checks); this check
+    /// keeps the parser from being given more than that by any other caller.
+    Size,
     /// Not I-JSON (RFC 7493): duplicate member names, a lone surrogate, an integer beyond
     /// ±(2^53 − 1), or not JSON at all.
     IJson,
@@ -72,6 +80,13 @@ pub struct ManifestError {
 /// Checks a manifest. `known_types` are the capability types this implementation knows;
 /// [`V01_TYPES`] for a v0.1 host.
 pub fn parse(text: &[u8], known_types: &[&str]) -> Result<Manifest, ManifestError> {
+    if text.len() > MAX_PAIR_BODY_BYTES {
+        return Err(ManifestError {
+            check: Check::Size,
+            path: String::new(),
+            message: format!("the manifest is longer than {MAX_PAIR_BODY_BYTES} bytes"),
+        });
+    }
     let IJson(value) = serde_json::from_slice(text).map_err(|e| ManifestError {
         check: Check::IJson,
         path: String::new(),
@@ -278,6 +293,17 @@ mod tests {
     fn a_minimal_manifest_passes_and_has_a_digest() {
         let m = check(MINIMAL).unwrap();
         assert_eq!(m.digest(), &ManifestDigest::of(m.value()));
+    }
+
+    #[test]
+    fn a_manifest_over_the_pairing_body_limit_is_refused_before_parsing() {
+        let padded = format!("{MINIMAL}{}", " ".repeat(MAX_PAIR_BODY_BYTES));
+        assert_eq!(check(&padded).unwrap_err().check, Check::Size);
+        let at_limit = format!(
+            "{MINIMAL}{}",
+            " ".repeat(MAX_PAIR_BODY_BYTES - MINIMAL.len())
+        );
+        assert!(check(&at_limit).is_ok());
     }
 
     #[test]

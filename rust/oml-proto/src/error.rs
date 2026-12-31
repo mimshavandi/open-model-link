@@ -75,6 +75,16 @@ impl ErrorType {
     }
 }
 
+/// The error a host answers when a request breaks several rules: the one whose check comes
+/// first in the order of §4.9. An error outside that order (for example `job_not_found`)
+/// comes from an endpoint's own logic, which runs after the ordered checks, so it is chosen
+/// only when nothing ordered failed.
+pub fn first_failing(errors: impl IntoIterator<Item = ApiError>) -> Option<ApiError> {
+    errors
+        .into_iter()
+        .min_by_key(|e| e.kind.check_rank().unwrap_or(u8::MAX))
+}
+
 /// An error answer: `{"error": {"type", "code", "message", "param", "oml"}}` (§4.9). `code`
 /// repeats `type`. `oml` is left out when it has no details.
 #[derive(Debug, Clone, PartialEq)]
@@ -160,10 +170,64 @@ mod tests {
         assert!(body["error"].get("oml").is_none());
     }
 
+    fn answered(broken: &[ErrorType]) -> ErrorType {
+        first_failing(broken.iter().map(|&t| ApiError::new(t, "x")))
+            .unwrap()
+            .kind
+    }
+
+    /// Requests that break several rules at once, with the answer §4.9 requires for each.
     #[test]
-    fn the_order_of_checks_is_the_spec_list() {
+    fn a_request_that_breaks_several_rules_gets_the_first_failing_check() {
         use ErrorType::*;
-        let order = [
+        // A revoked grant is answered before anything about the request.
+        assert_eq!(answered(&[UnknownEndpoint, GrantRevoked]), GrantRevoked);
+        // On the compatibility listener, a bad key comes before everything.
+        assert_eq!(answered(&[GrantRevoked, InvalidKey]), InvalidKey);
+        // A wrong method on an unknown path is an unknown path.
+        assert_eq!(
+            answered(&[MethodNotAllowed, UnknownEndpoint]),
+            UnknownEndpoint
+        );
+        // An oversized body is refused before it is read as JSON.
+        assert_eq!(
+            answered(&[InvalidRequest, PayloadTooLarge]),
+            PayloadTooLarge
+        );
+        // A model outside the grant, sent with an unsupported field: the grant comes first.
+        assert_eq!(
+            answered(&[UnsupportedParameter, OutsideGrant]),
+            OutsideGrant
+        );
+        // A granted capability with no model, sent with an unsupported field.
+        assert_eq!(
+            answered(&[UnsupportedParameter, CapabilityMissing]),
+            CapabilityMissing
+        );
+        // An unsupported field is reported before any limit or queue state.
+        assert_eq!(
+            answered(&[QueueBusy, RateLimited, UnsupportedParameter]),
+            UnsupportedParameter
+        );
+        assert_eq!(
+            answered(&[QueueBusy, QueueFull, ModelUnavailable, RateLimited]),
+            RateLimited
+        );
+        assert_eq!(
+            answered(&[QueueBusy, QueueFull, ModelUnavailable]),
+            ModelUnavailable
+        );
+        assert_eq!(answered(&[QueueBusy, QueueFull]), QueueFull);
+        // An endpoint's own error is answered only when no ordered check failed.
+        assert_eq!(answered(&[JobNotFound, OutsideGrant]), OutsideGrant);
+        assert_eq!(answered(&[JobNotFound]), JobNotFound);
+        assert!(first_failing([]).is_none());
+    }
+
+    #[test]
+    fn every_type_in_the_order_of_checks_has_its_own_place() {
+        use ErrorType::*;
+        let ordered = [
             InvalidKey,
             GrantRevoked,
             UnknownEndpoint,
@@ -178,8 +242,20 @@ mod tests {
             QueueFull,
             QueueBusy,
         ];
-        let ranks: Vec<_> = order.iter().map(|t| t.check_rank().unwrap()).collect();
-        assert!(ranks.windows(2).all(|w| w[0] < w[1]));
-        assert_eq!(Internal.check_rank(), None);
+        let mut ranks: Vec<_> = ordered.iter().map(|t| t.check_rank().unwrap()).collect();
+        ranks.sort_unstable();
+        ranks.dedup();
+        assert_eq!(ranks.len(), ordered.len());
+        for other in [
+            ManifestInvalid,
+            PairingFailed,
+            OfferUsed,
+            ConsentRequired,
+            JobNotFound,
+            Cancelled,
+            Internal,
+        ] {
+            assert_eq!(other.check_rank(), None);
+        }
     }
 }
