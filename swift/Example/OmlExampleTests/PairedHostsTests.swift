@@ -112,6 +112,40 @@ final class PairedHostsTests: XCTestCase {
         try await hosts.forgetAll()
     }
 
+    func testASecondForgetAllWhileOneRunsIsRefused() async throws {
+        guard let offerText = ProcessInfo.processInfo.environment["OML_OFFER_FORGET_ALL"] else {
+            throw XCTSkip("No host: run this through run-in-simulator.py")
+        }
+        let hosts = PairedHosts(directory: directory, keychainService: service)
+        let steps = Steps()
+        await hosts.pair(offerText: offerText, manifestJson: exampleManifest) { step in
+            if case let .checkPhrase(phrase) = step { print("OML-PHRASE OML_OFFER_FORGET_ALL \(phrase)") }
+            steps.add(step)
+        }
+        guard case let .paired(host)? = steps.all.last else { return XCTFail("\(steps.all)") }
+        // A chat keeps its connection, so the first forgetAll waits while closing it.
+        let hello = try chatBody(capability: "chat", messages: [("user", "Say hello.")])
+        let answer = try await hosts.chat(
+            hostId: host.id, bodyJson: hello, maxWaitMs: nil, maxTotalMs: 60_000,
+            onDelta: { _, _ in }, onWaiting: { _, _ in })
+        XCTAssertTrue(answer.complete)
+
+        func forgetAll() async -> String {
+            do {
+                try await hosts.forgetAll()
+                return "done"
+            } catch {
+                return HostError(error).code
+            }
+        }
+        async let first = forgetAll()
+        async let second = forgetAll()
+        let ends = await [first, second].sorted()
+        XCTAssertEqual(ends, ["done", "invalid_input"])
+        let list = try await hosts.list()
+        XCTAssertEqual(list, [])
+    }
+
     func testTheOldestStopThatArrivedFirstIsTheOneDropped() async throws {
         let hosts = PairedHosts(directory: directory, keychainService: service)
         let host = String(repeating: "ab", count: 32)
