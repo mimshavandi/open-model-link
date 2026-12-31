@@ -11,7 +11,7 @@ use http::{HeaderValue, Request, Response, header};
 use http_body_util::{BodyExt, Full};
 use hyper::body::{Frame, Incoming};
 use hyper_util::rt::TokioIo;
-use iroh::endpoint::{Connection, RecvStream, SendStream};
+use iroh::endpoint::{Connection, PathId, RecvStream, SendStream};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
@@ -58,6 +58,10 @@ pub struct Waits {
     pub head: Duration,
     /// For each next piece of the body.
     pub idle: Duration,
+    /// Whether to watch for a peer that is gone (see [`exchange`]). For a request on a kept
+    /// connection that may have outlived its host; not for a fresh connection, where the
+    /// handshake just proved the peer is there.
+    pub probe: bool,
 }
 
 /// The app's side: opens a stream, writes `request` and returns the response once its head has
@@ -67,23 +71,28 @@ pub struct Waits {
 /// halves of the stream are dropped, which tells the host to stop sending (QUIC
 /// `STOP_SENDING`, error code 0) and ends the app's own half.
 ///
-/// QUIC acknowledges what arrives at once, whatever the host's program is doing. So when
-/// nothing at all comes back on the connection within [`PROBE`] of sending, the other side
-/// is gone (a host that restarted or a computer that slept, under a kept connection): the
-/// connection is closed here and the exchange ends [`ExchangeError::Closed`], with
-/// [`crate::lost`] true, instead of waiting for QUIC's idle timeout.
+/// With [`Waits::probe`]: the peer's QUIC stack acknowledges packets on its own, without
+/// waiting for the host's program, and retransmits are sent while nothing is acknowledged.
+/// So when nothing at all comes back on the connection within [`probe_wait`] of sending,
+/// the peer is taken to be gone (a host that restarted or a computer that slept, under a
+/// kept connection): the connection is closed here and the exchange ends
+/// [`ExchangeError::Closed`], with [`crate::lost`] true, instead of waiting for QUIC's idle
+/// timeout. On a very lossy link this can fire although the host has the request; the
+/// caller may then send it again, and the host stops the first one when the close reaches
+/// it.
 pub async fn exchange(
     connection: &Connection,
     request: Request<Bytes>,
     waits: Waits,
 ) -> Result<Response<ResponseBody>, ExchangeError> {
     let heard = connection.stats().udp_rx.datagrams;
+    let within = probe_wait(connection);
     let sent = async {
         tokio::select! {
             response = send(connection, request) => response,
-            () = silent(connection, heard) => {
+            () = silent(connection, heard, within), if waits.probe => {
                 crate::close(connection);
-                Err(ExchangeError::Closed(format!("nothing came back within {PROBE:?}")))
+                Err(ExchangeError::Closed(format!("nothing came back within {within:?}")))
             }
         }
     };
@@ -96,15 +105,25 @@ pub async fn exchange(
     }))
 }
 
-/// How long the app waits for anything at all to come back on a connection after sending.
+/// The shortest wait for anything at all to come back after sending, with [`Waits::probe`].
 pub const PROBE: Duration = Duration::from_secs(3);
 
-/// Ends after [`PROBE`] if the connection received nothing since it had received `heard`
+/// How long [`exchange`] waits for anything to come back: [`PROBE`], or six retransmit
+/// timeouts if that is longer. A retransmit timeout is taken as three round trips, a
+/// cautious stand-in for QUIC's own (RFC 9002 §6.2: the smoothed round trip, four times
+/// its variation and the peer's ack delay). So on a slow link the peer has had several
+/// retransmits to answer before it is given up.
+pub fn probe_wait(connection: &Connection) -> Duration {
+    let rtt = connection.rtt(PathId::ZERO).unwrap_or_default();
+    PROBE.max(rtt * 3 * 6)
+}
+
+/// Ends after `within` if the connection received nothing since it had received `heard`
 /// datagrams; never ends once something arrived.
-async fn silent(connection: &Connection, heard: u64) {
+async fn silent(connection: &Connection, heard: u64, within: Duration) {
     let step = Duration::from_millis(100);
     let mut waited = Duration::ZERO;
-    while waited < PROBE {
+    while waited < within {
         tokio::time::sleep(step).await;
         waited += step;
         if connection.stats().udp_rx.datagrams > heard {

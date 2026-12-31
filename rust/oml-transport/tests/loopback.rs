@@ -19,6 +19,7 @@ const T: Duration = Duration::from_secs(3);
 const W: Waits = Waits {
     head: Duration::from_secs(5),
     idle: Duration::from_secs(5),
+    probe: false,
 };
 const HOST_KEY: [u8; 32] = [7; 32];
 const APP_KEY: [u8; 32] = [9; 32];
@@ -84,6 +85,11 @@ async fn handle(
                 }
             });
             Response::new(body)
+        }
+        // Answers after the probe's shortest wait.
+        "/slow" => {
+            tokio::time::sleep(oml_transport::PROBE + Duration::from_secs(2)).await;
+            Response::new(Body::full("late"))
         }
         // Never answers.
         "/silent" => {
@@ -239,6 +245,7 @@ async fn a_side_that_goes_quiet_or_away_is_an_error_not_a_wait() {
     let short = Waits {
         head: Duration::from_millis(300),
         idle: Duration::from_millis(300),
+        probe: false,
     };
 
     // No response head in time.
@@ -344,6 +351,7 @@ async fn a_request_to_a_host_that_went_silent_ends_in_seconds_and_the_connection
     let long = Waits {
         head: Duration::from_secs(60),
         idle: Duration::from_secs(60),
+        probe: true,
     };
     let after = exchange(&connection, echo(), long).await;
     let waited = started.elapsed();
@@ -359,6 +367,30 @@ async fn a_request_to_a_host_that_went_silent_ends_in_seconds_and_the_connection
     );
 
     app.close().await;
+}
+
+/// A host that is slow to answer but there: its QUIC stack acknowledges the request at once,
+/// so the probe stays quiet and the answer arrives after the probe's wait.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_host_that_is_there_is_not_taken_for_a_gone_one() {
+    let (gone, _rx) = mpsc::channel(1);
+    let (host, addrs) = start_host(gone).await;
+    let app = bind(Role::App, &APP_KEY, &loopback()).await.unwrap();
+    let connection = connect(&app, &id_of(&host), &addrs, T).await.unwrap();
+    let waits = Waits {
+        head: Duration::from_secs(30),
+        idle: Duration::from_secs(5),
+        probe: true,
+    };
+    assert_eq!(oml_transport::probe_wait(&connection), oml_transport::PROBE);
+    let started = Instant::now();
+    let response = exchange(&connection, get("/slow"), waits).await.unwrap();
+    assert!(started.elapsed() > oml_transport::PROBE + Duration::from_secs(1));
+    assert_eq!(response.into_body().collect(16).await.unwrap(), "late");
+    assert!(!oml_transport::lost(&connection));
+
+    app.close().await;
+    host.close().await;
 }
 
 #[tokio::test]
