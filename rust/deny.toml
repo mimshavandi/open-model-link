@@ -23,6 +23,14 @@ version = 2
 confidence-threshold = 0.9
 allow = ["Apache-2.0", "MIT", "MIT-0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib"]
 
+# webpki-roots is data: Mozilla's root certificate list, under CDLA-Permissive-2.0. iroh pulls
+# it in (through iroh-relay and its DNS resolver) and has no feature that removes it. Allowed
+# for this one crate only. The Almend Desktop repository has the same kind of exception, for
+# webpki-root-certs.
+[[licenses.exceptions]]
+crate = "webpki-roots"
+allow = ["CDLA-Permissive-2.0"]
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"

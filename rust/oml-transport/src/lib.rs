@@ -87,6 +87,11 @@ pub async fn bind(
         .map_err(|e| TransportError::Bind(e.to_string()))
 }
 
+/// A new long-term key, from the system's random source.
+pub fn generate_key() -> [u8; 32] {
+    SecretKey::generate().to_bytes()
+}
+
 /// The endpoint's own id.
 pub fn id_of(endpoint: &Endpoint) -> EndpointId {
     EndpointId::from_bytes(*endpoint.id().as_bytes())

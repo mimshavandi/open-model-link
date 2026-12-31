@@ -21,6 +21,8 @@ use serde_json::Value;
 
 pub mod sse;
 
+pub use oml_transport::generate_key;
+
 /// The largest JSON answer this client reads, in bytes.
 pub const MAX_JSON_BYTES: usize = 4 * 1024 * 1024;
 
