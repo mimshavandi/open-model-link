@@ -108,19 +108,50 @@ pub struct Timeouts {
     pub connect: Duration,
     /// For a response's status line and headers. A chat's `max_wait` is added to it.
     pub response: Duration,
-    /// For each next piece of a response body.
+    /// For each next piece of a response body. In a chat stream: for the next sign of
+    /// progress (see [`HostConnection::chat_stream`]).
     pub idle: Duration,
+    /// For a whole chat, from sending the request to the end of its stream. `None` (the
+    /// default) sets no limit: a host that keeps sending real text is not stopped, and ending
+    /// such an answer is the app's choice.
+    pub chat_total: Option<Duration>,
 }
 
 impl Default for Timeouts {
-    /// 10 seconds to connect, 30 for a response to start, 60 between pieces of a body.
+    /// 10 seconds to connect, 30 for a response to start, 60 between pieces of a body, and no
+    /// limit on a whole chat.
     fn default() -> Self {
         Self {
             connect: Duration::from_secs(10),
             response: Duration::from_secs(30),
             idle: Duration::from_secs(60),
+            chat_total: None,
         }
     }
+}
+
+/// Whether a chunk of a chat stream moves the answer on: text or another filled field in a
+/// choice's `delta` (the `role` alone doesn't count), a `finish_reason`, or `usage`.
+fn carries_content(chunk: &Value) -> bool {
+    let filled = |value: &Value| match value {
+        Value::Null => false,
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(fields) => !fields.is_empty(),
+        Value::Bool(_) | Value::Number(_) => true,
+    };
+    let in_choice = |choice: &Value| {
+        filled(&choice["finish_reason"])
+            || choice["delta"].as_object().is_some_and(|delta| {
+                delta
+                    .iter()
+                    .any(|(name, value)| name != "role" && filled(value))
+            })
+    };
+    filled(&chunk["usage"])
+        || chunk["choices"]
+            .as_array()
+            .is_some_and(|choices| choices.iter().any(in_choice))
 }
 
 /// The longest `max_wait` this client sends and waits by; a longer one is cut to it. The
@@ -154,6 +185,7 @@ impl Client {
             connect: timeouts.connect.min(MAX_TIMEOUT),
             response: timeouts.response.min(MAX_TIMEOUT),
             idle: timeouts.idle.min(MAX_TIMEOUT),
+            chat_total: timeouts.chat_total.map(|total| total.min(MAX_TIMEOUT)),
         };
         Ok(Self {
             endpoint: oml_transport::bind(Role::App, secret_key, &[]).await?,
@@ -414,12 +446,22 @@ impl HostConnection {
     /// this sets `"stream": true`. `max_wait` becomes `OML-Max-Wait`. Queue events are always
     /// asked for.
     ///
-    /// Waiting in the host's queue is not silence: `max_wait` (at most [`MAX_WAIT`]) is added
-    /// to the wait for the response head and to the first wait for a sign of progress. After
-    /// that, progress must come within the idle time: a chunk of the answer, or queue
-    /// feedback while the request is still queued. Other comment lines don't count. The first
-    /// chunk must arrive within `max_wait` (or [`MAX_WAIT`] without one) plus the idle time,
-    /// whatever else the host sends. Otherwise the stream ends as [`ClientError::TimedOut`].
+    /// What is bounded, and what is not:
+    ///
+    /// - The response must start within the response time plus `max_wait` (at most
+    ///   [`MAX_WAIT`]): waiting in the host's queue is not silence.
+    /// - The first chunk with content must arrive within `max_wait`, the response time and
+    ///   one idle time, counted together from sending the request, whatever else the host
+    ///   sends. Without `max_wait`, [`MAX_WAIT`] stands in for it, so queue feedback can keep
+    ///   a request alive for about an hour.
+    /// - After that, the stream never goes longer than the idle time without progress.
+    ///   Progress is a chunk with content (text or another filled field in a `delta`, a
+    ///   `finish_reason`, or `usage`), or queue feedback while the request is still queued.
+    ///   Empty chunks and other comment lines are not progress.
+    /// - A host that keeps sending content is not stopped, unless [`Timeouts::chat_total`]
+    ///   is set. Ending a long answer is the app's choice: drop the stream.
+    ///
+    /// A missed limit ends the stream as [`ClientError::TimedOut`].
     pub async fn chat_stream(
         &self,
         body: &Value,
@@ -439,8 +481,15 @@ impl HostConnection {
         if let Some(wait) = max_wait {
             headers.push(("OML-Max-Wait", wait.as_millis().to_string()));
         }
+        // One budget, counted from sending the request, for the response to start and for the
+        // first chunk with content: the wait in the queue the app accepted (the cap without
+        // `max_wait`: queue feedback may then keep the request alive that long), the time for
+        // a response to start, and one idle time.
         let queued = max_wait.unwrap_or_default();
-        let head = self.timeouts.response + queued;
+        let answer_within =
+            max_wait.unwrap_or(MAX_WAIT) + self.timeouts.response + self.timeouts.idle;
+        let total = self.timeouts.chat_total;
+        let head = (self.timeouts.response + queued).min(total.unwrap_or(Duration::MAX));
         let (response, started, first_byte) = self
             .send(
                 Method::POST,
@@ -462,7 +511,8 @@ impl HostConnection {
             idle: self.timeouts.idle,
             window: self.timeouts.idle + queued,
             quiet_until: Instant::now() + self.timeouts.idle + queued,
-            answer_by: Some(Instant::now() + max_wait.unwrap_or(MAX_WAIT) + self.timeouts.idle),
+            answer_by: Some((started + answer_within, answer_within)),
+            end_by: total.map(|total| (started + total, total)),
             ready: std::collections::VecDeque::new(),
             done: false,
             started,
@@ -526,9 +576,11 @@ pub struct ChatStream {
     /// other comment line is not: a host can't hold a stream open with them.
     quiet_until: Instant,
     window: Duration,
-    /// By when the first chunk of the answer must arrive, however much queue feedback comes:
-    /// `max_wait` (or [`MAX_WAIT`]) plus the idle time. `None` once it has arrived.
-    answer_by: Option<Instant>,
+    /// By when the first chunk with content must arrive, however much queue feedback comes,
+    /// and how long that is from sending the request. `None` once it has arrived.
+    answer_by: Option<(Instant, Duration)>,
+    /// [`Timeouts::chat_total`], as a time.
+    end_by: Option<(Instant, Duration)>,
     ready: std::collections::VecDeque<ChatEvent>,
     done: bool,
     started: Instant,
@@ -548,10 +600,12 @@ impl ChatStream {
                 return Ok(None);
             }
             let now = Instant::now();
-            let (deadline, window) = match self.answer_by {
-                Some(by) if by < self.quiet_until => (by, by.duration_since(self.started)),
-                _ => (self.quiet_until, self.window),
-            };
+            let (deadline, window) = [self.answer_by, self.end_by].into_iter().flatten().fold(
+                (self.quiet_until, self.window),
+                |first, other| {
+                    if other.0 < first.0 { other } else { first }
+                },
+            );
             let left = deadline.saturating_duration_since(now);
             if left.is_zero() {
                 return Err(ClientError::TimedOut(window));
@@ -581,8 +635,12 @@ impl ChatStream {
                         if let Some(error) = ApiError::from_json(&json) {
                             return Err(ClientError::Api(error));
                         }
-                        self.answer_by = None;
-                        self.progress();
+                        // A chunk that carries nothing is passed on, but it is not
+                        // progress: a host can't keep a stream open with empty ones.
+                        if carries_content(&json) {
+                            self.answer_by = None;
+                            self.progress();
+                        }
                         self.ready.push_back(ChatEvent::Chunk(json));
                     }
                     sse::Event::Comment(comment) => {
@@ -629,4 +687,34 @@ impl ChatStream {
 pub fn needs_pairing_again(error: &ClientError) -> bool {
     matches!(error, ClientError::ClosedByHost)
         || matches!(error, ClientError::Api(e) if e.kind == ErrorType::GrantRevoked)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::carries_content;
+    use serde_json::json;
+
+    #[test]
+    fn only_a_chunk_with_content_is_progress() {
+        for empty in [
+            json!({}),
+            json!({"choices": []}),
+            json!({"choices": [{"index": 0, "delta": {}}]}),
+            json!({"choices": [{"delta": {"role": "assistant", "content": ""}, "finish_reason": null}]}),
+            json!({"choices": [{"delta": {"content": null, "tool_calls": []}}], "usage": null}),
+            json!({"id": "x", "object": "chat.completion.chunk", "model": "m"}),
+        ] {
+            assert!(!carries_content(&empty), "{empty}");
+        }
+        for filled in [
+            json!({"choices": [{"delta": {"content": "Hi"}}]}),
+            json!({"choices": [{"delta": {"reasoning_content": "Hm"}}]}),
+            json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{"}}]}}]}),
+            json!({"choices": [{"delta": {}, "finish_reason": "stop"}]}),
+            json!({"choices": [{"delta": {}}, {"delta": {"content": "second choice"}}]}),
+            json!({"choices": [], "usage": {"prompt_tokens": 3, "completion_tokens": 5}}),
+        ] {
+            assert!(carries_content(&filled), "{filled}");
+        }
+    }
 }

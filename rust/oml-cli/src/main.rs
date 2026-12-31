@@ -3,7 +3,7 @@
 //! It keeps one app key and the host it paired with in a state folder. The key file is as
 //! private as the folder's file permissions make it: this is an example, not a key store.
 
-use std::io::Write;
+use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -14,14 +14,16 @@ use oml_proto::display::clean;
 use oml_proto::manifest::{self, V01_TYPES};
 use oml_proto::offer::Offer;
 use serde_json::{Value, json};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 const USAGE: &str = "\
 Usage:
-  oml pair --manifest <file> [--offer-file <file>] [--state <folder>]
+  oml pair --manifest <file> [--offer-file <file>] [--state <folder>] [--assume-yes]
       Pair with the host an offer names. The offer is the oml:pair?... text the host shows.
       It holds a one-time secret, so it is read from the file, or from standard input when
-      no file is given, and never from the command line.
+      no file is given, and never from the command line. You are asked to confirm the host,
+      so standard input must be a terminal. --assume-yes is for scripted tests only: nobody
+      is asked, and the offer may come through a pipe.
   oml get <path> [--state <folder>]
       Send GET <path> to the paired host and print the answer, for example /oml/v0/grant.
 
@@ -43,6 +45,7 @@ enum Command {
         manifest: PathBuf,
         offer_file: Option<PathBuf>,
         state: PathBuf,
+        assume_yes: bool,
     },
     Get {
         path: String,
@@ -55,6 +58,7 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
     let mut manifest = None;
     let mut offer_file = None;
     let mut state = PathBuf::from(".oml");
+    let mut assume_yes = false;
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         let mut value = |what: &str| {
@@ -66,6 +70,7 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
             "--manifest" => manifest = Some(value("a file")?),
             "--offer-file" => offer_file = Some(value("a file")?),
             "--state" => state = value("a folder")?,
+            "--assume-yes" => assume_yes = true,
             other if other.starts_with("--") => return Err(format!("unknown option {other}")),
             other => positional.push(other),
         }
@@ -75,16 +80,19 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
             manifest: manifest.ok_or("pair needs --manifest <file>")?,
             offer_file,
             state,
+            assume_yes,
         }),
         ["pair", _] => Err(
             "the offer is not given on the command line, where other programs \
                             can read it: use --offer-file, or paste it when asked"
                 .into(),
         ),
-        ["get", path] if manifest.is_none() && offer_file.is_none() => Ok(Command::Get {
-            path: (*path).to_owned(),
-            state,
-        }),
+        ["get", path] if manifest.is_none() && offer_file.is_none() && !assume_yes => {
+            Ok(Command::Get {
+                path: (*path).to_owned(),
+                state,
+            })
+        }
         _ => Err("expected: pair, or get <path>".into()),
     }
 }
@@ -210,40 +218,92 @@ fn cleaned(value: &Value) -> Value {
     }
 }
 
-/// Reads one line of at most `limit` bytes. A longer one is an error, not a longer read.
-fn read_line(from: impl std::io::Read, limit: usize) -> Result<Zeroizing<String>, String> {
-    use std::io::BufRead;
-    let mut line = Zeroizing::new(String::with_capacity(limit + 1));
-    let mut capped = std::io::BufReader::new(from.take(limit as u64 + 1));
-    capped.read_line(&mut line).map_err(|e| e.to_string())?;
-    if line.len() > limit {
-        return Err(format!("more than {limit} bytes on one line"));
+/// Reads one line of at most `limit` bytes, one byte at a time: nothing after the line break
+/// is taken from `from`, so the next read gets the next line, and no reader's buffer keeps a
+/// copy. The line may hold the pairing secret; its buffer is cleared when dropped.
+fn read_line(from: &mut impl Read, limit: usize) -> Result<Zeroizing<String>, String> {
+    // Room for the whole line from the start: a buffer that grows would leave copies behind.
+    let mut line = Zeroizing::new(Vec::with_capacity(limit + 1));
+    let mut byte = [0u8; 1];
+    while from.read(&mut byte).map_err(|e| e.to_string())? == 1 {
+        line.push(byte[0]);
+        if byte[0] == b'\n' {
+            break;
+        }
+        if line.len() > limit {
+            return Err(format!("more than {limit} bytes on one line"));
+        }
     }
-    Ok(line)
+    byte.zeroize();
+    String::from_utf8(std::mem::take(&mut *line))
+        .map(Zeroizing::new)
+        .map_err(|e| {
+            e.into_bytes().zeroize();
+            "not text".to_owned()
+        })
+}
+
+/// Standard input without the standard library's buffer in front of it, which this program
+/// could not clear.
+fn unbuffered_stdin() -> Result<std::fs::File, String> {
+    #[cfg(unix)]
+    let owned = {
+        use std::os::fd::AsFd;
+        std::io::stdin().as_fd().try_clone_to_owned()
+    };
+    #[cfg(windows)]
+    let owned = {
+        use std::os::windows::io::AsHandle;
+        std::io::stdin().as_handle().try_clone_to_owned()
+    };
+    owned
+        .map(std::fs::File::from)
+        .map_err(|e| format!("standard input can't be read: {e}"))
 }
 
 /// Room for a line break after the offer.
 const OFFER_READ_LIMIT: usize = oml_proto::offer::MAX_OFFER_BYTES + 2;
 
-fn read_offer(offer_file: Option<&Path>) -> Result<Offer, String> {
+fn read_offer(offer_file: Option<&Path>, input: &mut impl Read) -> Result<Offer, String> {
     let text = match offer_file {
         Some(path) => {
-            let file = std::fs::File::open(path).map_err(|e| at(path, e))?;
-            read_line(file, OFFER_READ_LIMIT).map_err(|e| at(path, e))?
+            let mut file = std::fs::File::open(path).map_err(|e| at(path, e))?;
+            read_line(&mut file, OFFER_READ_LIMIT).map_err(|e| at(path, e))?
         }
         None => {
             println!("Paste the offer text from the host, then press Enter:");
-            read_line(std::io::stdin(), OFFER_READ_LIMIT)?
+            read_line(input, OFFER_READ_LIMIT)?
         }
     };
     Offer::parse(text.trim()).map_err(|e| format!("the offer can't be used: {e}"))
 }
 
-async fn pair(manifest: &Path, offer_file: Option<&Path>, state: &Path) -> Result<(), String> {
+/// The answer to "Pair with this host?": only a plain yes counts.
+fn confirmed(input: &mut impl Read) -> Result<bool, String> {
+    Ok(matches!(read_line(input, 16)?.trim(), "y" | "Y" | "yes"))
+}
+
+const NEEDS_A_TERMINAL: &str = "\
+pairing asks you to confirm the host, and standard input is not a terminal, so nobody can
+answer. Run it in a terminal (the offer can come from --offer-file). For a scripted test,
+--assume-yes skips the question.";
+
+async fn pair(
+    manifest: &Path,
+    offer_file: Option<&Path>,
+    state: &Path,
+    assume_yes: bool,
+) -> Result<(), String> {
+    // The confirmation is a person checking the host. Text from a pipe is not that.
+    if !assume_yes && !std::io::stdin().is_terminal() {
+        return Err(NEEDS_A_TERMINAL.into());
+    }
     let text = std::fs::read(manifest).map_err(|e| at(manifest, e))?;
     let manifest = manifest::parse(&text, V01_TYPES)
         .map_err(|e| format!("the manifest is not valid: {e:?}"))?;
-    let offer = read_offer(offer_file)?;
+    // One reader for the offer and the answer.
+    let mut input = unbuffered_stdin()?;
+    let offer = read_offer(offer_file, &mut input)?;
 
     // §1.2: warn about an offer that came as text, and have the user confirm the host by
     // name before anything is sent.
@@ -252,10 +312,14 @@ async fn pair(manifest: &Path, offer_file: Option<&Path>, state: &Path) -> Resul
     println!("\n{PASTED_WARNING}\n");
     println!("Host name (not verified): {name}");
     println!("Host id:                  {}", offer.host_id);
-    print!("Pair with this host? [y/N] ");
-    std::io::stdout().flush().ok();
-    if !matches!(read_line(std::io::stdin(), 16)?.trim(), "y" | "Y" | "yes") {
-        return Err("not paired".into());
+    if assume_yes {
+        println!("Not asked whether to pair with this host (--assume-yes).");
+    } else {
+        print!("Pair with this host? [y/N] ");
+        std::io::stdout().flush().ok();
+        if !confirmed(&mut input)? {
+            return Err("not paired".into());
+        }
     }
 
     let key = load_or_create_key(state)?;
@@ -353,7 +417,8 @@ fn main() -> ExitCode {
                 manifest,
                 offer_file,
                 state,
-            } => pair(manifest, offer_file.as_deref(), state).await,
+                assume_yes,
+            } => pair(manifest, offer_file.as_deref(), state, *assume_yes).await,
             Command::Get { path, state } => get(path, state).await,
         }
     });
@@ -394,15 +459,24 @@ mod tests {
             Ok(Command::Pair {
                 manifest: "m.json".into(),
                 offer_file: None,
-                state: ".oml".into()
+                state: ".oml".into(),
+                assume_yes: false,
             })
         );
         assert_eq!(
-            parse_args(&args(&["pair", "--offer-file", "o", "--manifest", "m"])),
+            parse_args(&args(&[
+                "pair",
+                "--offer-file",
+                "o",
+                "--manifest",
+                "m",
+                "--assume-yes"
+            ])),
             Ok(Command::Pair {
                 manifest: "m".into(),
                 offer_file: Some("o".into()),
-                state: ".oml".into()
+                state: ".oml".into(),
+                assume_yes: true,
             })
         );
         assert_eq!(
@@ -425,6 +499,7 @@ mod tests {
             &["get", "/a", "--verbose"],
             &["chat", "hi"],
             &["get", "/a", "--state"],
+            &["get", "/a", "--assume-yes"],
             &[],
         ] {
             assert!(parse_args(&args(bad)).is_err(), "{bad:?}");
@@ -486,14 +561,49 @@ mod tests {
         let file = state.join("offer.txt");
         let id = "ab".repeat(32);
         let text = format!("oml:pair?v=0.1&h={id}&s=AAECAwQFBgcICQoLDA0ODw&e=4102444800\n");
-        std::fs::write(&file, text).unwrap();
-        assert_eq!(read_offer(Some(&file)).unwrap().host_id.to_string(), id);
+        std::fs::write(&file, &text).unwrap();
+        assert_eq!(
+            read_offer(Some(&file), &mut std::io::empty())
+                .unwrap()
+                .host_id
+                .to_string(),
+            id
+        );
         std::fs::write(&file, "not an offer").unwrap();
-        assert!(read_offer(Some(&file)).is_err());
+        assert!(read_offer(Some(&file), &mut std::io::empty()).is_err());
         // A file far longer than any offer is refused after a bounded read.
         std::fs::write(&file, "x".repeat(1_000_000)).unwrap();
-        assert!(read_offer(Some(&file)).unwrap_err().contains("2050 bytes"));
-        assert_eq!(*read_line(&b"yes\nmore"[..], 16).unwrap(), "yes\n");
+        assert!(
+            read_offer(Some(&file), &mut std::io::empty())
+                .unwrap_err()
+                .contains("2050 bytes")
+        );
+
+        // An offer and the answer through one pipe: each read takes its own line and no more.
+        let piped = format!("{text}y\nleft over");
+        let mut input = piped.as_bytes();
+        assert_eq!(
+            read_offer(None, &mut input).unwrap().host_id.to_string(),
+            id
+        );
+        assert!(confirmed(&mut input).unwrap());
+        assert_eq!(input, b"left over");
+        for (answer, yes) in [
+            ("yes\n", true),
+            ("Y", true),
+            ("n\n", false),
+            ("\n", false),
+            ("", false),
+            ("yes please\n", false),
+        ] {
+            assert_eq!(
+                confirmed(&mut answer.as_bytes()).unwrap(),
+                yes,
+                "{answer:?}"
+            );
+        }
+        assert!(confirmed(&mut &b"an answer far too long"[..]).is_err());
+        assert!(read_line(&mut &[0xff, b'\n'][..], 16).is_err());
         std::fs::remove_dir_all(&state).unwrap();
     }
 
