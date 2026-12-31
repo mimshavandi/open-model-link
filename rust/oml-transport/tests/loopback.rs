@@ -382,6 +382,13 @@ async fn a_slow_host_that_is_there_is_not_taken_for_a_gone_one() {
         idle: Duration::from_secs(5),
         probe: true,
     };
+    // From a settled connection: late handshake packets could otherwise raise the receive
+    // count and keep the probe quiet for the wrong reason.
+    let echo = Request::post("/echo")
+        .body(Bytes::from_static(b"hi"))
+        .unwrap();
+    drop(exchange(&connection, echo, W).await.unwrap());
+    tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(oml_transport::probe_wait(&connection), oml_transport::PROBE);
     let started = Instant::now();
     let response = exchange(&connection, get("/slow"), waits).await.unwrap();
