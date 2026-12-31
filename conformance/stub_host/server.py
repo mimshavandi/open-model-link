@@ -19,8 +19,8 @@ What it does:
 - runs two deterministic "models": `echo-1` and `echo-2` reply with the last
   user message, and `echo-embed-1` returns 8-dimensional vectors derived from
   a hash of the input;
-- offers the optional test-mode controls under `/oml-test/v0/`
-  (`queue-hold` and `revoke`).
+- offers the optional test-mode controls under `/oml-test/v0/` (see the
+  README's table), and enforces the per-app request limits.
 
 Standard library only, so it runs without the suite's dependencies.
 
@@ -31,9 +31,11 @@ from __future__ import annotations
 
 import argparse
 import base64
+import collections
 import hashlib
 import itertools
 import json
+import math
 import re
 import socket
 import struct
@@ -57,6 +59,7 @@ MODEL_TYPES = {**{m: "chat" for m in CHAT_MODELS}, **{m: "embeddings" for m in E
 
 ERROR_STATUS = {
     "invalid_request": 400,
+    "manifest_invalid": 400,
     "unknown_endpoint": 404,
     "method_not_allowed": 405,
     "unsupported_parameter": 400,
@@ -66,6 +69,7 @@ ERROR_STATUS = {
     "queue_busy": 503,
     "payload_too_large": 413,
     "rate_limited": 429,
+    "consent_required": 403,
     "queue_full": 503,
     "job_not_found": 404,
     "internal": 500,
@@ -99,6 +103,17 @@ JOB_EVENT_WAIT_S = 60.0
 MESSAGE_FIELDS = {"role", "content", "name", "tool_calls", "tool_call_id"}
 ROLES = {"system", "developer", "user", "assistant", "tool"}
 EMBED_FIELDS = {"model", "input", "encoding_format", "dimensions"}
+CONSENT_COOLDOWN_S = 24 * 3600  # 03 §3.4: no new widening for 24 hours after a refusal
+# Controls that set one host condition: path -> (State attribute, body field,
+# value on DELETE). DELETE returns to the stub's own state.
+CONDITION_CONTROLS = {
+    "/oml-test/v0/job-estimate": ("job_estimate_hours", "hours", None),
+    "/oml-test/v0/job-window": ("window_open", "open", True),
+    "/oml-test/v0/power": ("on_battery", "on_battery", False),
+    "/oml-test/v0/host-busy": ("host_busy", "busy", False),
+}
+# The model the stub binds to a capability the user approves in a widening.
+DEFAULT_BINDING = {"chat": ["echo-1"], "embeddings": ["echo-embed-1"]}
 
 
 def canonical_json(value: Any) -> str:
@@ -142,6 +157,14 @@ class Grant:
         self.grant_id = "grant-" + hashlib.sha256(self.app_id.encode()).hexdigest()[:16]
         self.created_at = "2026-01-01T00:00:00Z"
         self.manifest_caps = {c["id"]: c for c in self.manifest["capabilities"]}
+        # 03 §3.4: at most one widening waits for the user; after a refusal, none for 24 hours.
+        self.pending: dict[str, Any] | None = None
+        self.refused_until = 0.0
+
+    def set_manifest(self, manifest: dict[str, Any], capabilities: dict[str, list[str]]) -> None:
+        self.manifest = manifest
+        self.manifest_caps = {c["id"]: c for c in manifest["capabilities"]}
+        self.capabilities = capabilities
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -154,7 +177,9 @@ class Grant:
                 for cid, models in self.capabilities.items()
             ],
             "limits": self.limits,
-            "pending_manifest": None,
+            "pending_manifest": None
+            if self.pending is None
+            else {k: self.pending[k] for k in ("pending_id", "manifest_digest", "requested_at")},
             "created_at": self.created_at,
             "expires_at": self.expires_at,
         }
@@ -171,6 +196,15 @@ class State:
         self.ids = itertools.count(1)
         self.jobs: dict[str, dict[str, Any]] = {}
         self.job_hold = False
+        # Host conditions the test-mode controls set; these defaults stand for
+        # the stub's own state (05 §5.2.2, §5.4).
+        self.job_estimate_hours: float | None = None  # None: no estimate of a job's length
+        self.window_open = True  # every idle_only and daily window is open now
+        self.on_battery = False
+        self.host_busy = False
+        # Per-app request limits (05 §5.4): start times in the last minute, and requests in flight.
+        self.starts: dict[str, collections.deque[float]] = {}
+        self.inflight: dict[str, int] = {}
 
     def end_grant(self, app_id: str) -> bool:
         with self.cond:
@@ -196,6 +230,7 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "oml-conformance-stub/0.1"
     state: State  # set on the class by make_server
     verbose = False
+    counted = False  # this exchange counts as a short request in flight (05 §5.4)
 
     # --- plumbing -----------------------------------------------------------
 
@@ -318,7 +353,9 @@ class Handler(BaseHTTPRequestHandler):
     def _admin(self, method: str, path: str) -> None:
         st = self.state
         if method == "GET" and path == "/oml-test/v0/controls":
-            self._send_json(200, {"controls": ["queue-hold", "revoke", "job-hold", "job-user", "job-approval", "restart"]})
+            controls = ["queue-hold", "revoke", "job-hold", "job-user", "job-approval", "restart"]
+            controls += ["job-estimate", "job-window", "power", "host-busy", "manifest-consent"]
+            self._send_json(200, {"controls": controls})
         elif method == "POST" and path == "/oml-test/v0/queue-hold":
             body = self._json_body()
             with st.cond:
@@ -327,6 +364,10 @@ class Handler(BaseHTTPRequestHandler):
                 st.hold_position = int(body.get("position", 1))
                 st.cond.notify_all()
             self._send_empty(204)
+        elif method == "GET" and path == "/oml-test/v0/queue-hold":
+            with st.cond:
+                held = sum(len(items) for items in st.queue.values()) if st.hold_active else 0
+            self._send_json(200, {"held": held})
         elif method == "DELETE" and path == "/oml-test/v0/queue-hold":
             self._read_body()
             with st.cond:
@@ -387,6 +428,50 @@ class Handler(BaseHTTPRequestHandler):
                         self._end_job(job, "failed", None)
                 st.cond.notify_all()
             self._send_empty(204)
+        elif method in ("POST", "DELETE") and path in CONDITION_CONTROLS:
+            attr, field, default = CONDITION_CONTROLS[path]
+            if method == "POST":
+                value = self._json_body().get(field)
+                if isinstance(default, bool):
+                    ok = isinstance(value, bool)
+                else:
+                    ok = isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0
+                if not ok:
+                    self._send_json(400, {"error": f"{field} has the wrong type"})
+                    return
+            else:
+                self._read_body()
+                value = default
+            with st.cond:
+                setattr(st, attr, value)
+                for job in st.jobs.values():
+                    self._reconcile(job)
+            self._send_empty(204)
+        elif method == "POST" and path == "/oml-test/v0/manifest-consent":
+            body = self._json_body()
+            g = st.grants.get(str(body.get("app_id")))
+            with st.cond:
+                done = g is not None and not g.ended and g.pending is not None
+                if done and body.get("choice") == "approve":
+                    # Provisional: the person approves every capability of the new
+                    # manifest; existing bindings stay, new capabilities get the
+                    # stub's model of their type (on a real host the person picks).
+                    new = g.pending["manifest"]
+                    caps = {
+                        c["id"]: g.capabilities.get(c["id"], DEFAULT_BINDING.get(c["type"], []))
+                        for c in new["capabilities"]
+                    }
+                    g.set_manifest(new, caps)
+                    g.pending = None
+                elif done and body.get("choice") == "refuse":
+                    g.pending = None
+                    g.refused_until = time.monotonic() + CONSENT_COOLDOWN_S
+                else:
+                    done = False
+            if done:
+                self._send_empty(204)
+            else:
+                self._send_json(404, {"error": "no widening waiting for that app, or an unknown choice"})
         elif method == "POST" and path == "/oml-test/v0/revoke":
             body = self._json_body()
             if st.end_grant(str(body.get("app_id"))):
@@ -403,6 +488,7 @@ class Handler(BaseHTTPRequestHandler):
         fixed = {
             "/oml/v0/host": {"GET": self._host},
             "/oml/v0/grant": {"GET": self._grant, "DELETE": self._end_grant},
+            "/oml/v0/grant/manifest": {"POST": self._update_manifest},
             "/oml/v0/capabilities": {"GET": self._capabilities},
             "/oml/v0/queue": {"GET": self._queue},
             "/v1/models": {"GET": self._models},
@@ -436,7 +522,11 @@ class Handler(BaseHTTPRequestHandler):
                     "method_not_allowed", f"{path} does not accept {method}.", headers={"Allow": ", ".join(allowed)}
                 )
             raise ApiError("unknown_endpoint", f"This host does not serve {path}.")
-        handler(grant)
+        try:
+            handler(grant)
+        finally:
+            if self.counted:
+                self._end_request(grant)
 
     def _host(self, grant: Grant) -> None:
         self._send_json(
@@ -459,6 +549,108 @@ class Handler(BaseHTTPRequestHandler):
     def _end_grant(self, grant: Grant) -> None:
         self.state.end_grant(grant.app_id)
         self._send_empty(204)
+
+    # --- manifest updates (spec/03-manifest.md §3.4) --------------------------
+
+    @staticmethod
+    def _manifest_problem(manifest: dict[str, Any]) -> tuple[str, str] | None:
+        """A few of the checks of 03 §3.1, enough for the suite's own manifests.
+        Not the full schema: the stub stays standard-library only."""
+        if not isinstance(manifest.get("app"), dict) or not isinstance(manifest.get("purpose"), str):
+            return "app", "The manifest needs app and purpose."
+        caps = manifest.get("capabilities")
+        if not isinstance(caps, list) or not caps or not all(isinstance(c, dict) for c in caps):
+            return "capabilities", "The manifest needs capabilities."
+        ids = [c.get("id") for c in caps]
+        for i, c in enumerate(caps):
+            if not isinstance(c.get("id"), str) or not isinstance(c.get("type"), str):
+                return f"capabilities[{i}]", "Each capability needs an id and a type."
+            if ids.count(c["id"]) > 1:
+                return f"capabilities[{i}].id", "Capability ids must be unique."
+            if c["type"] == "long-render":
+                for_ids = (c.get("constraints") or {}).get("for")
+                if not isinstance(for_ids, list) or any(f not in ids for f in for_ids):
+                    return f"capabilities[{i}].constraints.for", "A long-render names capabilities of the manifest."
+        return None
+
+    @staticmethod
+    def _only_removes(old: dict[str, Any], new: dict[str, Any]) -> bool:
+        """03 §3.4: narrowing only removes capabilities and changes nothing else.
+        Provisional: a manifest equal to the current one counts as narrowing,
+        as it removes nothing and changes nothing; the spec doesn't say."""
+        old_caps = {c["id"]: c for c in old["capabilities"]}
+        if any(old_caps.get(c["id"]) != c for c in new["capabilities"]):
+            return False
+        rest = lambda m: {k: v for k, v in m.items() if k != "capabilities"}  # noqa: E731
+        return rest(old) == rest(new)
+
+    def _update_manifest(self, grant: Grant) -> None:
+        manifest = self._json_body()
+        problem = self._manifest_problem(manifest)
+        if problem is not None:
+            raise ApiError("manifest_invalid", problem[1], problem[0])
+        st = self.state
+        with st.cond:
+            if self._only_removes(grant.manifest, manifest):
+                ids = {c["id"] for c in manifest["capabilities"]}
+                grant.set_manifest(manifest, {c: m for c, m in grant.capabilities.items() if c in ids})
+                out = grant.to_json()
+                status = 200
+            else:
+                wait = grant.refused_until - time.monotonic()
+                if wait > 0:
+                    raise ApiError(
+                        "consent_required",
+                        "The user refused a change to this app's manifest recently. Try again later.",
+                        oml={"retry_after_ms": int(wait * 1000)},
+                    )
+                # Widening: it waits for the user, and replaces any earlier one.
+                pending_id = f"pending_{next(st.ids)}"
+                grant.pending = {
+                    "pending_id": pending_id,
+                    "manifest_digest": hashlib.sha256(canonical_json(manifest).encode()).hexdigest(),
+                    "requested_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    "manifest": manifest,
+                }
+                out = {"pending_id": pending_id}
+                status = 202
+        self._send_json(status, out)
+
+    # --- per-app request limits (spec/05-jobs-and-queue.md §5.4) ---------------
+    #
+    # Provisional: "short requests" are taken to be model requests (chat and
+    # embeddings here), not reads such as GET /oml/v0/grant or /oml/v0/queue.
+    # The minute is a sliding one.
+
+    def _start_request(self, grant: Grant) -> None:
+        st = self.state
+        now = time.monotonic()
+        with st.cond:
+            starts = st.starts.setdefault(grant.app_id, collections.deque())
+            while starts and now - starts[0] >= 60:
+                starts.popleft()
+            if st.inflight.get(grant.app_id, 0) >= grant.limits["max_concurrent_requests"]:
+                raise ApiError(
+                    "rate_limited",
+                    "This app has as many requests in flight as it may.",
+                    oml={"limit": "max_concurrent_requests"},
+                )
+            if len(starts) >= grant.limits["requests_per_minute"]:
+                wait_ms = int((60 - (now - starts[0])) * 1000) + 1
+                raise ApiError(
+                    "rate_limited",
+                    "This app has sent as many requests this minute as it may.",
+                    oml={"limit": "requests_per_minute", "retry_after_ms": wait_ms},
+                    headers={"Retry-After": str(math.ceil(wait_ms / 1000))},
+                )
+            starts.append(now)
+            st.inflight[grant.app_id] = st.inflight.get(grant.app_id, 0) + 1
+            self.counted = True
+
+    def _end_request(self, grant: Grant) -> None:
+        with self.state.cond:
+            self.state.inflight[grant.app_id] -= 1
+            self.counted = False
 
     def _capabilities(self, grant: Grant) -> None:
         caps = []
@@ -758,6 +950,7 @@ class Handler(BaseHTTPRequestHandler):
         self._chat_constraint(body, grant, cap_id)
         model = self._require_model(grant, cap_id, model)
         self._unsupported_chat(body)
+        self._start_request(grant)
         item = self._enter_queue(grant, max_wait)
         words, finish, usage = self._echo(body)
         created = int(time.time())
@@ -838,6 +1031,7 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError("unsupported_parameter", "Token-array input is not supported.", "input")
         if "dimensions" in body and body["dimensions"] != EMBED_DIM:
             raise ApiError("unsupported_parameter", f"This model only has {EMBED_DIM} dimensions.", "dimensions")
+        self._start_request(grant)
         item = self._enter_queue(grant, max_wait)
         self._wait_in_queue(grant, item)
         data = []
@@ -923,6 +1117,17 @@ class Handler(BaseHTTPRequestHandler):
                 "segments",
                 oml={"limit": "max_job_segments"},
             )
+        # 05 §5.4: max_job_hours, against the length the job-estimate control
+        # sets. Provisional: with no estimate the stub accepts the job; the spec
+        # doesn't say what a host does when it can't estimate a job's length.
+        hours = st.job_estimate_hours
+        if hours is not None and hours > grant.limits["max_job_hours"]:
+            raise ApiError(
+                "outside_grant",
+                "The job would run longer than this app may run one job.",
+                "segments",
+                oml={"limit": "max_job_hours"},
+            )
         found, model = self._resolve(grant, body.get("model", cap_id), {"chat", "vision"})
         if found != cap_id:
             raise ApiError("outside_grant", "That model is not bound to this capability.", "model")
@@ -968,6 +1173,8 @@ class Handler(BaseHTTPRequestHandler):
             if grant.limits["long_jobs_window"] == "ask":
                 # 05 §5.4: accepted, then waiting for the person on the host.
                 job["state"], job["paused_reason"] = "paused", "awaiting_approval"
+            elif self._host_reason(job) is not None:
+                job["state"], job["paused_reason"], job["host_paused"] = "paused", self._host_reason(job), True
             accepted = self._job_json(job)
             if not st.job_hold:
                 self._render(job, len(job["segments"]))
@@ -1031,8 +1238,36 @@ class Handler(BaseHTTPRequestHandler):
             return {"start_ms": None, "finish_ms": None, "basis": None}
         return {"start_ms": max(0, int((start_at - time.monotonic()) * 1000)), "finish_ms": None, "basis": "rough"}
 
+    def _host_reason(self, job: dict[str, Any]) -> str | None:
+        """Why the host holds a job back now, from the conditions the controls
+        set (05 §5.2.2, §5.4), or None. Provisional: a job waiting for a closed
+        window is `paused`/`scheduled`, and a job already under way stops
+        before its next segment when a condition starts."""
+        st = self.state
+        limits = st.grants[job["app_id"]].limits
+        if st.host_busy:
+            return "host_busy"
+        if st.on_battery and not limits["run_on_battery"]:
+            return "on_battery"
+        if not st.window_open and limits["long_jobs_window"] not in ("any_time", "ask"):
+            return "scheduled"
+        return None
+
+    def _reconcile(self, job: dict[str, Any]) -> None:
+        """After a host condition changed: pause the job for it, change the
+        reason, or let it go on. Call with state.cond held."""
+        reason = self._host_reason(job)
+        if (job["state"] in ("queued", "running") and reason is not None) or (
+            job["state"] == "paused" and job.get("host_paused") and reason != job["paused_reason"]
+        ):
+            self._set_state(job, "queued", None)  # _set_state applies the host's reason, if any
+
     def _set_state(self, job: dict[str, Any], state: str, paused_reason: str | None) -> None:
-        """Change a job's state and send a state event. Call with state.cond held."""
+        """Change a job's state and send a state event. A job set to queued is
+        paused instead while the host holds it back. Call with state.cond held."""
+        job["host_paused"] = False
+        if state == "queued" and self._host_reason(job) is not None:
+            state, paused_reason, job["host_paused"] = "paused", self._host_reason(job), True
         job["state"], job["paused_reason"] = state, paused_reason
         job["events"].append(("state", self._job_json(job)))
         if state == "queued" and not self.state.job_hold:

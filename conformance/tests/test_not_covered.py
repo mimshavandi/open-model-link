@@ -24,8 +24,12 @@ NOT_COVERED = [
     ("§7.2.3 shows only matching models at pairing, never too_large", UI),
     ("§7.2.7 deletes an app's results and voices when its grant ends", "needs Audio or Jobs checks; not yet covered"),
     ("§7.2.8 keeps the user's own data out of every app's reach", "host internals; only partly observable"),
-    ("spec/03 §3.4: manifest updates, narrowing and widening (POST /oml/v0/grant/manifest)", "not yet covered"),
-    ("spec/05 §5.4: per-app limits rate_limited and queue_full", "not yet covered"),
+    ("spec/05 §5.2.1: options.background runs a job while no app is connected", TRANSPORT),
+    ("spec/05 §5.2.1: job kinds other than chat", "belong to the Audio and Media profiles, not yet covered"),
+    (
+        "spec/05 §5.2.2: paused_reason host_offline_resumed",
+        "a host may resume an interrupted job without showing this state, and the stub keeps no jobs across a restart",
+    ),
     ("spec/02 §2.6: cancelling a request by closing its stream stops the work", "not observable over the loopback binding"),
     ("spec/09: the compatibility profile (optional): listener, client keys, pairing with a code, Ollama subset", "not yet covered; see the checklist in spec/09 §9.9"),
 ]

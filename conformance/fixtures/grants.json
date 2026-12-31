@@ -234,6 +234,289 @@
         "run_on_battery": true
       },
       "expires_at": null
+    },
+    "jobs-idle": {
+      "app_id": "c898ae6f4cd90df33bd3554b3797cda5461e669054f429750e10ee7fdf0f375a",
+      "manifest": {
+        "oml": "0.1",
+        "app": {
+          "name": "Conformance Jobs Idle",
+          "developer": "OML conformance suite",
+          "version": "0.1.0"
+        },
+        "purpose": "Exercises jobs that run only while the computer is idle.",
+        "capabilities": [
+          {
+            "id": "chat",
+            "type": "chat",
+            "required": true,
+            "purpose": "Answers test prompts."
+          },
+          {
+            "id": "render",
+            "type": "long-render",
+            "purpose": "Runs test prompts as jobs.",
+            "constraints": {
+              "for": [
+                "chat"
+              ],
+              "background": true,
+              "max_job_hours": 1
+            }
+          }
+        ]
+      },
+      "capabilities": {
+        "chat": [
+          "echo-1"
+        ],
+        "render": []
+      },
+      "limits": {
+        "requests_per_minute": 600,
+        "max_concurrent_requests": 8,
+        "max_queued_jobs": 2,
+        "max_job_segments": 4,
+        "max_job_hours": 1,
+        "long_jobs_window": "idle_only",
+        "run_on_battery": true
+      },
+      "expires_at": null
+    },
+    "jobs-window": {
+      "app_id": "ed26e0da7f8954431378869d569858f50c693e41be0f822606291b9b08465441",
+      "manifest": {
+        "oml": "0.1",
+        "app": {
+          "name": "Conformance Jobs Window",
+          "developer": "OML conformance suite",
+          "version": "0.1.0"
+        },
+        "purpose": "Exercises jobs that run only in a daily time window.",
+        "capabilities": [
+          {
+            "id": "chat",
+            "type": "chat",
+            "required": true,
+            "purpose": "Answers test prompts."
+          },
+          {
+            "id": "render",
+            "type": "long-render",
+            "purpose": "Runs test prompts as jobs.",
+            "constraints": {
+              "for": [
+                "chat"
+              ],
+              "background": true,
+              "max_job_hours": 1
+            }
+          }
+        ]
+      },
+      "capabilities": {
+        "chat": [
+          "echo-1"
+        ],
+        "render": []
+      },
+      "limits": {
+        "requests_per_minute": 600,
+        "max_concurrent_requests": 8,
+        "max_queued_jobs": 2,
+        "max_job_segments": 4,
+        "max_job_hours": 1,
+        "long_jobs_window": {
+          "start": "01:00",
+          "end": "06:00"
+        },
+        "run_on_battery": true
+      },
+      "expires_at": null
+    },
+    "jobs-battery": {
+      "app_id": "07f9807fa24e97df9e9db886ef89af797437355fd768142107224f4214d6efb1",
+      "manifest": {
+        "oml": "0.1",
+        "app": {
+          "name": "Conformance Jobs Mains",
+          "developer": "OML conformance suite",
+          "version": "0.1.0"
+        },
+        "purpose": "Exercises jobs that don't run on battery power.",
+        "capabilities": [
+          {
+            "id": "chat",
+            "type": "chat",
+            "required": true,
+            "purpose": "Answers test prompts."
+          },
+          {
+            "id": "render",
+            "type": "long-render",
+            "purpose": "Runs test prompts as jobs.",
+            "constraints": {
+              "for": [
+                "chat"
+              ],
+              "background": true,
+              "max_job_hours": 1
+            }
+          }
+        ]
+      },
+      "capabilities": {
+        "chat": [
+          "echo-1"
+        ],
+        "render": []
+      },
+      "limits": {
+        "requests_per_minute": 600,
+        "max_concurrent_requests": 8,
+        "max_queued_jobs": 2,
+        "max_job_segments": 4,
+        "max_job_hours": 1,
+        "long_jobs_window": "any_time",
+        "run_on_battery": false
+      },
+      "expires_at": null
+    },
+    "rate-minute": {
+      "app_id": "64eb280bfbb84b2c3801062c0316cd10c386eaf40b29a3f67507458779912080",
+      "manifest": {
+        "oml": "0.1",
+        "app": {
+          "name": "Conformance Requests Per Minute"
+        },
+        "purpose": "Exercises the requests_per_minute limit.",
+        "capabilities": [
+          {
+            "id": "chat",
+            "type": "chat",
+            "purpose": "Answers test prompts."
+          }
+        ]
+      },
+      "capabilities": {
+        "chat": [
+          "echo-1"
+        ]
+      },
+      "limits": {
+        "requests_per_minute": 3,
+        "max_concurrent_requests": 8,
+        "max_queued_jobs": 1,
+        "max_job_segments": 0,
+        "max_job_hours": 0,
+        "long_jobs_window": "any_time",
+        "run_on_battery": false
+      },
+      "expires_at": null
+    },
+    "rate-concurrent": {
+      "app_id": "c031cba835233434296af5463f823ab5899c2fa5edff81bd66c41c80d0084485",
+      "manifest": {
+        "oml": "0.1",
+        "app": {
+          "name": "Conformance Concurrent Requests"
+        },
+        "purpose": "Exercises the max_concurrent_requests limit.",
+        "capabilities": [
+          {
+            "id": "chat",
+            "type": "chat",
+            "purpose": "Answers test prompts."
+          }
+        ]
+      },
+      "capabilities": {
+        "chat": [
+          "echo-1"
+        ]
+      },
+      "limits": {
+        "requests_per_minute": 600,
+        "max_concurrent_requests": 1,
+        "max_queued_jobs": 1,
+        "max_job_segments": 0,
+        "max_job_hours": 0,
+        "long_jobs_window": "any_time",
+        "run_on_battery": false
+      },
+      "expires_at": null
+    },
+    "manifest": {
+      "app_id": "86276b64060eda0c09d8c31e911046e55e06f235a7f25e7e3d9d4e791880df10",
+      "manifest": {
+        "oml": "0.1",
+        "app": {
+          "name": "Conformance Manifest Updates"
+        },
+        "purpose": "Exercises narrowing and widening its manifest.",
+        "capabilities": [
+          {
+            "id": "chat",
+            "type": "chat",
+            "purpose": "Answers test prompts."
+          },
+          {
+            "id": "chat-extra",
+            "type": "chat",
+            "purpose": "Removed by narrowing."
+          }
+        ]
+      },
+      "capabilities": {
+        "chat": [
+          "echo-1"
+        ],
+        "chat-extra": [
+          "echo-1"
+        ]
+      },
+      "limits": {
+        "requests_per_minute": 600,
+        "max_concurrent_requests": 8,
+        "max_queued_jobs": 1,
+        "max_job_segments": 0,
+        "max_job_hours": 0,
+        "long_jobs_window": "any_time",
+        "run_on_battery": false
+      },
+      "expires_at": null
+    },
+    "manifest-refuse": {
+      "app_id": "c2a9c69a11226fe211bf4b31e169554137955119d73af22272493e37dcb2445e",
+      "manifest": {
+        "oml": "0.1",
+        "app": {
+          "name": "Conformance Refused Widening"
+        },
+        "purpose": "Exercises a widening the user refuses.",
+        "capabilities": [
+          {
+            "id": "chat",
+            "type": "chat",
+            "purpose": "Answers test prompts."
+          }
+        ]
+      },
+      "capabilities": {
+        "chat": [
+          "echo-1"
+        ]
+      },
+      "limits": {
+        "requests_per_minute": 600,
+        "max_concurrent_requests": 8,
+        "max_queued_jobs": 1,
+        "max_job_segments": 0,
+        "max_job_hours": 0,
+        "long_jobs_window": "any_time",
+        "run_on_battery": false
+      },
+      "expires_at": null
     }
   },
   "no_grant_app_id": "332683256cc1277f5fe2e5a5f5fc4a660977c3b91633f9d2468914d0e1e3d4d3"

@@ -22,6 +22,11 @@ JOB_HOLD = "job-hold"
 JOB_USER = "job-user"
 JOB_APPROVAL = "job-approval"
 RESTART = "restart"
+JOB_ESTIMATE = "job-estimate"
+JOB_WINDOW = "job-window"
+POWER = "power"
+HOST_BUSY = "host-busy"
+MANIFEST_CONSENT = "manifest-consent"
 
 
 class TestControls:
@@ -70,6 +75,16 @@ class TestControls:
         )
         assert status == 204, f"queue-hold control failed: HTTP {status} {body[:200]!r}"
 
+    def held_requests(self) -> int | None:
+        """How many app requests wait behind the hold, or None if the host
+        doesn't report it (GET on the queue-hold control is optional)."""
+        status, body = self._call("GET", "/queue-hold")
+        if status != 200:
+            return None
+        held = json.loads(body).get("held")
+        assert isinstance(held, int) and not isinstance(held, bool), f"queue-hold GET must give an integer `held`, got {body[:200]!r}"
+        return held
+
     def release_queue(self) -> None:
         status, body = self._call("DELETE", "/queue-hold")
         assert status == 204, f"queue-hold release failed: HTTP {status} {body[:200]!r}"
@@ -110,3 +125,29 @@ class TestControls:
         """Restart the host's job runner as after a crash; returns once it accepts requests."""
         status, body = self._call("POST", "/restart", {})
         assert status == 204, f"restart control failed: HTTP {status} {body[:200]!r}"
+
+    def _set(self, control: str, body: dict | None) -> None:
+        """POST a host condition, or DELETE it (body None) to return to the host's own state."""
+        status, resp = self._call("POST" if body is not None else "DELETE", f"/{control}", body)
+        assert status == 204, f"{control} control failed: HTTP {status} {resp[:200]!r}"
+
+    def set_job_estimate(self, hours: float | None) -> None:
+        """The host estimates each new job's length as `hours`; None: its own estimate again."""
+        self._set(JOB_ESTIMATE, None if hours is None else {"hours": hours})
+
+    def set_job_window(self, open_now: bool | None) -> None:
+        """Every idle_only and daily window is open (or closed) now; None: the host's own state."""
+        self._set(JOB_WINDOW, None if open_now is None else {"open": open_now})
+
+    def set_power(self, on_battery: bool | None) -> None:
+        """The host runs on battery power (or mains); None: its real power state."""
+        self._set(POWER, None if on_battery is None else {"on_battery": on_battery})
+
+    def set_host_busy(self, busy: bool | None) -> None:
+        """The host is busy with its own work and pauses long jobs for it; None: its own state."""
+        self._set(HOST_BUSY, None if busy is None else {"busy": busy})
+
+    def answer_manifest(self, app_id: str, choice: str) -> None:
+        """Act as the user approving or refusing the app's pending widening (03 §3.4)."""
+        status, body = self._call("POST", "/manifest-consent", {"app_id": app_id, "choice": choice})
+        assert status == 204, f"manifest-consent control ({choice}) failed: HTTP {status} {body[:200]!r}"

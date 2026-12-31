@@ -1,6 +1,6 @@
 # Test plan: the Jobs profile
 
-**Status: all three steps have landed** (`tests/host/test_jobs.py`). What stays uncovered is listed below, under "Not covered". The spec questions found while planning are settled in the spec, and the tests follow it. This plan says what the suite will check, what it needs from a host to do so, and in which steps the work lands.
+**Status: all four steps have landed** (`tests/host/test_jobs.py`). What stays uncovered is listed below, under "Not covered". The spec questions found while planning are settled in the spec, and the tests follow it. This plan says what the suite will check, what it needs from a host to do so, and in which steps the work lands.
 
 Spec: [05-jobs-and-queue.md](../../spec/05-jobs-and-queue.md) §5.2 and §5.4, the Jobs row of [07-conformance.md §7.1](../../spec/07-conformance.md), and `schemas/openapi.yaml` (`JobRequest`, `Job`, `Estimate`, `Limits`).
 
@@ -81,9 +81,17 @@ They follow the existing ones (README, "Test-mode controls"): optional, under `/
 21. After the person answers, a `state` event arrives. The test reads the stream from the answer on, so a snapshot the host may or may not send when the stream opens doesn't count (05 §5.2.3 doesn't say either way). Event data is checked in test 8.
 22. A job from `jobs` (`any_time`) is never `awaiting_approval`.
 
+### `max_job_hours` and the host's state (§5.2.2, §5.4), step 4
+These need host state the suite can't reach through the protocol, so each uses a control that sets it: `job-estimate` (the host's estimate of a job's length), `job-window` (every `idle_only` and daily window open or closed now), `power` (battery or mains) and `host-busy` (the host pauses long jobs for its own work). Each is set back to the host's own state with `DELETE`. Three more optional roles hold the limits: `jobs-idle` (`idle_only`), `jobs-window` (a daily window), both with `run_on_battery` `true`, and `jobs-battery` (`any_time`, `run_on_battery` `false`).
+
+23. With an estimate over `max_job_hours`: `outside_grant`, `oml.limit` `max_job_hours`, `param` `segments`, no job created. With an estimate within it, the job is accepted.
+24. With the window closed, a job from `jobs-idle` or `jobs-window` is accepted and is `paused`/`scheduled`, with no segment done; a job from `jobs` meanwhile completes. Once the window opens, it completes.
+25. On battery, a job from `jobs-battery` is `paused`/`on_battery`, with no segment done; a job from `jobs` meanwhile completes. On mains, it completes.
+26. With `job-hold`: a `jobs-battery` job with one of two segments done; on battery it is `paused`/`on_battery`, and after the hold is released it still has one segment done. On mains, it completes.
+27. With the host busy, a new job is `paused`/`host_busy`, with no segment done; once free, it completes. The control makes the host pause, so this checks how the state is shown, not when a host pauses.
+
 ### Not covered, with the reason
-- `idle_only` and time windows: they need the host's idle state or clock, which the suite can't set. A later `job-window` control could act as "the window is open now".
-- `on_battery`, `host_busy` and `host_offline_resumed`: they need power or system state.
+- `host_offline_resumed`: a host may resume an interrupted job without showing it, so no test can require it, and the stub keeps no jobs across a restart.
 - `background` with no app connected: the loopback binding has no connection to close. Each exchange is one TCP connection already, so "no app connected" is only the time between requests, and that can be tested only loosely (test 9 comes close).
 - Kinds other than `chat`: in the Audio and Media plans.
 
@@ -96,5 +104,6 @@ Each step is one PR, with the stub host made to pass its own tests.
 1. **Fixture and stub jobs.** The `jobs` role, and a job runner in the stub host: chat kind, echo model, segments in memory, `job-hold` and `job-step`. Tests 1–10 and 12–15.
 2. **User actions and `ask`.** The `jobs-ask` role, `job-user` and `job-approval` in the stub. Tests 11 and 17–22.
 3. **Restart.** The `restart` control, which the stub meets by failing its jobs with `host_restarted`, since it keeps nothing across a restart. Test 16.
+4. **Limits and host state.** The `jobs-idle`, `jobs-window` and `jobs-battery` roles; `job-estimate`, `job-window`, `power` and `host-busy` in the stub. Tests 23–27.
 
 The skeleton entries in `test_profiles_not_yet_covered.py` come out as each step covers them, and the README's coverage table and control table grow with them.
