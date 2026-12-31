@@ -27,7 +27,7 @@ func pair(
 func ask(
     link: HostLink, bodyJson: String, onText: (String) -> Void
 ) async throws -> (text: String, timings: Timings) {
-    let answer = try await link.chat(bodyJson: bodyJson, maxWaitMs: nil)
+    let answer = try await link.chat(bodyJson: bodyJson, maxWaitMs: nil, maxTotalMs: 600_000)
     var text = ""
     do {
         while let event = try await answer.next() {

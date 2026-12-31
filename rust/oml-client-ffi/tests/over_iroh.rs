@@ -2,6 +2,8 @@
 //! it, against a host served over iroh on loopback with a made-up model server: pairing from
 //! offer text, the calls, a streamed chat, cancelling, and the errors.
 
+#![forbid(unsafe_code)]
+
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -195,7 +197,7 @@ async fn an_app_pairs_from_offer_text_and_chats() {
         .await
         .unwrap();
     assert_eq!(link.host_id(), info.host_id);
-    let answer = link.chat(ask(), None).await.unwrap();
+    let answer = link.chat(ask(), None, None).await.unwrap();
     let mut text = String::new();
     let mut finish = Value::Null;
     while let Some(event) = answer.next().await.unwrap() {
@@ -228,7 +230,7 @@ async fn cancelling_an_answer_stops_the_work_on_the_host() {
     running.fake.slow.store(true, Ordering::Relaxed);
 
     // While `next` waits for the second chunk.
-    let answer = link.chat(ask(), None).await.unwrap();
+    let answer = link.chat(ask(), None, None).await.unwrap();
     assert!(matches!(
         answer.next().await.unwrap(),
         Some(ChatEvent::Chunk { .. })
@@ -243,19 +245,37 @@ async fn cancelling_an_answer_stops_the_work_on_the_host() {
     assert_eq!(answer.next().await, Err(OmlError::Cancelled));
 
     // With no `next` waiting, and by letting go of the object.
-    let answer = link.chat(ask(), None).await.unwrap();
+    let answer = link.chat(ask(), None, None).await.unwrap();
     assert!(answer.next().await.unwrap().is_some());
     answer.cancel();
     answer.cancel();
-    let answer = link.chat(ask(), None).await.unwrap();
+    let answer = link.chat(ask(), None, None).await.unwrap();
     assert!(answer.next().await.unwrap().is_some());
     drop(answer);
 
+    // By cancelling the `next` that waits, as a cancelled task in Swift or Kotlin does.
+    let answer = link.chat(ask(), None, None).await.unwrap();
+    assert!(answer.next().await.unwrap().is_some());
+    let waiting = {
+        let answer = answer.clone();
+        tokio::spawn(async move { answer.next().await })
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    waiting.abort();
+    let _ = waiting.await;
+    assert_eq!(answer.next().await, Err(OmlError::Cancelled));
+
+    // By the limit on a whole answer.
+    let answer = link.chat(ask(), None, Some(150)).await.unwrap();
+    assert!(answer.next().await.unwrap().is_some());
+    assert_eq!(answer.next().await, Err(OmlError::TimedOut));
+    assert_eq!(answer.next().await, Ok(None));
+
     let started = Instant::now();
-    while running.fake.cancelled.load(Ordering::Relaxed) < 3 {
+    while running.fake.cancelled.load(Ordering::Relaxed) < 5 {
         assert!(
             started.elapsed() < Duration::from_secs(5),
-            "the host was told of {} of 3",
+            "the host was told of {} of 5",
             running.fake.cancelled.load(Ordering::Relaxed)
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -273,7 +293,11 @@ async fn errors_come_back_typed() {
     // The host's own errors, with the field they are about.
     let mut request: Value = serde_json::from_str(&ask()).unwrap();
     request["logit_bias"] = json!({});
-    let error = link.chat(request.to_string(), None).await.err().unwrap();
+    let error = link
+        .chat(request.to_string(), None, None)
+        .await
+        .err()
+        .unwrap();
     let OmlError::Host {
         kind,
         status,
@@ -291,13 +315,17 @@ async fn errors_come_back_typed() {
 
     // What the app passed in.
     for bad in [
-        link.chat("not json".into(), None).await.err(),
+        link.chat("not json".into(), None, None).await.err(),
         link.call("GET".into(), "/oml/v0/host".into(), Some("{".into()))
             .await
             .err(),
         link.call("G E T".into(), "/oml/v0/host".into(), None)
             .await
             .err(),
+        link.call("GET".into(), "oml/v0/host".into(), None)
+            .await
+            .err(),
+        link.call("GET".into(), "/a b".into(), None).await.err(),
         client.connect("abc".into(), vec![]).await.err(),
         client
             .connect(link.host_id(), vec!["localhost:1".into()])
@@ -373,4 +401,37 @@ async fn a_refused_or_abandoned_request_is_not_a_grant() {
 
     client.close().await;
     running.server.shutdown().await;
+}
+
+/// Swift and Kotlin free an object on a thread of their own, with no async runtime around.
+#[test]
+fn objects_can_be_let_go_outside_the_runtime() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (running, client, link, answer) = runtime.block_on(async {
+        let running = start().await;
+        let (client, link) = paired(&running).await;
+        running.fake.slow.store(true, Ordering::Relaxed);
+        let answer = link.chat(ask(), None, None).await.unwrap();
+        assert!(answer.next().await.unwrap().is_some());
+        (running, client, link, answer)
+    });
+    // Everything at once, and the client without `close`: the host is still told.
+    std::thread::spawn(move || {
+        drop(answer);
+        drop(link);
+        drop(client);
+    })
+    .join()
+    .unwrap();
+    runtime.block_on(async {
+        let started = Instant::now();
+        while running.fake.cancelled.load(Ordering::Relaxed) == 0 {
+            assert!(started.elapsed() < Duration::from_secs(5));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    runtime.block_on(running.server.shutdown());
 }

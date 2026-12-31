@@ -73,9 +73,13 @@ What an app must do itself:
 - **Confirm the host's name.** `parseOffer` gives the name with control and direction-override characters removed. It is not verified: show it labelled so, and ask before `pair`.
 - **Show the check phrase** from `Pairing.phrase` until `wait` returns, so the person can compare it with the one on the host.
 - **Save the host's id and addresses** after pairing, for `connect`.
+- **Close the client** with `close` when done with it, and **limit a long answer**: `chat` takes a limit on a whole answer in milliseconds; without one, a host that keeps sending text is not stopped.
+- **Treat text from the host as text from outside.** Error messages are cleaned and cut before they reach the app; an answer's text and an error's details are passed on as the host sent them.
 - **Stop on a lost grant.** When `needsPairingAgain` says yes for an error, don't retry: ask the person to pair again.
 
-What this is not yet: a Swift package, an Android library or a module for React Native. The crate builds as a static library (`staticlib`) for an iOS app and as a dynamic one (`cdylib`) for Android; packaging those is later work. The generated files contain UniFFI's template code, under its licence (MPL-2.0); they are not kept in this repository.
+What this is not yet: a Swift package, an Android library or a module for React Native. The crate builds as a static library (`staticlib`) for an iOS app and as a dynamic one (`cdylib`) for Android; packaging those is later work.
+
+**Licence of the bindings.** `oml-client-ffi` uses [UniFFI](https://github.com/mozilla/uniffi-rs) (MPL-2.0) unchanged. The generated Swift and Kotlin files contain UniFFI's template code, so treat them as Apache-2.0 AND MPL-2.0. They are not kept in this repository. Don't edit them by hand: generate them again, and note that UniFFI 0.32.2 wrote them. An app that ships the library or the bindings lists UniFFI (MPL-2.0) and where its source is in its third-party notices.
 
 `scripts/check-swift-bindings.sh` writes the Swift bindings and checks that they compile together with the example. `scripts/no-unsafe.sh` checks that no `unsafe` is written by hand in the crate: it is the one crate that can only deny the lint instead of forbidding it, because UniFFI's generated code uses `unsafe`.
 

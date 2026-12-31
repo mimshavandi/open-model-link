@@ -6,7 +6,9 @@
 //!
 //! 1. makes a key with [`generate_key`] and stores it where it never leaves the device (the
 //!    Keychain or the Keystore, this device only, no backup). **This library never stores
-//!    the key**; it holds it in memory while an [`OmlClient`] lives.
+//!    the key**; it holds it in memory while an [`OmlClient`] lives. It wipes the copies it
+//!    makes itself. It can't wipe the copies made on the way across the language boundary,
+//!    by UniFFI and by the app's own language: keep the key in as few places as you can.
 //! 2. shows what [`parse_offer`] says about a scanned or pasted offer, and asks the person
 //!    to confirm the host's name, which is not verified (spec 01 §1.2).
 //! 3. calls [`OmlClient::pair`], shows [`Pairing::phrase`] until [`Pairing::wait`] returns,
@@ -24,25 +26,40 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use oml_client::{ChatStream, Client, ClientError, HostConnection, PairingState, Pending};
 use oml_proto::EndpointId;
-use oml_proto::display::clean;
+use oml_proto::display::{clean, shorten};
 use oml_proto::manifest::{self, V01_TYPES};
 use oml_proto::offer::Offer;
 use serde_json::Value;
 use tokio::sync::watch;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 uniffi::setup_scaffolding!();
 
 /// How often [`Pairing::wait`] asks the host whether the person has decided.
 const POLL_EVERY: Duration = Duration::from_secs(1);
 
+/// The longest one [`HostLink::call`] takes, however slowly the host sends its answer.
+const CALL_TOTAL: Duration = Duration::from_secs(5 * 60);
+
+/// The most characters of a message from outside that reach the app.
+const MAX_MESSAGE_CHARS: usize = 500;
+const MAX_PARAM_CHARS: usize = 200;
+
+/// Text from a host or a network error, made fit to show: no control or direction-override
+/// characters, and not longer than a message should be.
+fn shown(text: &str, max_chars: usize) -> String {
+    shorten(&clean(text), max_chars)
+}
+
 /// Why a call failed. `Host` is an error the host answered with (spec 04 §4.9); the others
 /// are the client's own.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 pub enum OmlError {
     /// The host's typed error. `kind` is its `type`, for example `grant_revoked` or
-    /// `queue_busy`. `message` is a sentence an app can show. `details_json` is the error's
-    /// `oml` object as JSON text (`{}` when the host sent none).
+    /// `queue_busy`. `message` is the host's sentence, cleaned and cut to a length an app
+    /// can show; it is still the host's wording, so show it as what the host said.
+    /// `details_json` is the error's `oml` object as JSON text (`{}` when the host sent
+    /// none), as the host sent it: clean any text from it before showing it.
     #[error("{message}")]
     Host {
         kind: String,
@@ -86,7 +103,7 @@ pub enum OmlError {
 
 impl From<ClientError> for OmlError {
     fn from(error: ClientError) -> Self {
-        let message = error.to_string();
+        let message = shown(&error.to_string(), MAX_MESSAGE_CHARS);
         match error {
             ClientError::Api(api) => Self::Host {
                 kind: serde_json::to_value(api.kind)
@@ -94,8 +111,8 @@ impl From<ClientError> for OmlError {
                     .and_then(|kind| kind.as_str().map(str::to_owned))
                     .unwrap_or_default(),
                 status: api.kind.status(),
-                message: api.message,
-                param: api.param,
+                message: shown(&api.message, MAX_MESSAGE_CHARS),
+                param: api.param.map(|param| shown(&param, MAX_PARAM_CHARS)),
                 details_json: Value::Object(api.oml).to_string(),
             },
             ClientError::OfferExpired => Self::OfferExpired,
@@ -190,6 +207,8 @@ fn read_offer(text: &str) -> Result<Offer, OmlError> {
 /// only; whether the offer has expired is checked by [`OmlClient::pair`].
 #[uniffi::export]
 pub fn parse_offer(text: String) -> Result<OfferInfo, OmlError> {
+    // The offer holds the pairing secret.
+    let text = Zeroizing::new(text);
     let offer = read_offer(&text)?;
     Ok(OfferInfo {
         host_id: offer.host_id.to_string(),
@@ -221,25 +240,43 @@ fn parse_json(text: &str, what: &str) -> Result<Value, OmlError> {
     serde_json::from_str(text).map_err(|_| invalid(format!("{what} is not JSON")))
 }
 
-/// One app install's endpoint, for one key.
+/// One app install's endpoint, for one key. Call [`OmlClient::close`] when done with it.
+/// An object that is let go without that closes its connections too, a moment later.
 #[derive(uniffi::Object)]
 pub struct OmlClient {
-    client: Client,
+    client: Arc<Client>,
+    /// Where the endpoint runs, for closing it when the object is let go.
+    runtime: tokio::runtime::Handle,
+}
+
+impl Drop for OmlClient {
+    /// Without this the host would only learn that the app has gone when the connection
+    /// times out, and would work on its requests until then. The foreign side frees objects
+    /// on a thread of its own, so the closing is handed to the runtime.
+    fn drop(&mut self) {
+        let client = self.client.clone();
+        self.runtime.spawn(async move { client.close().await });
+    }
 }
 
 #[uniffi::export(async_runtime = "tokio")]
 impl OmlClient {
     /// Starts the endpoint for the app key `secret_key` (32 bytes, from [`generate_key`]).
-    /// The library's copy of the argument is wiped; wiping the app's own copy is the app's
-    /// job.
+    /// The copies this function holds are wiped, also when the call is cancelled. The copy
+    /// UniFFI made to hand the bytes over, and the app's own, are not this library's to wipe.
     #[uniffi::constructor(name = "start")]
-    pub async fn start(mut secret_key: Vec<u8>) -> Result<Arc<Self>, OmlError> {
-        let key: Result<[u8; 32], _> = secret_key.as_slice().try_into();
-        secret_key.zeroize();
-        let mut key = key.map_err(|_| invalid("an app key is 32 bytes"))?;
-        let client = Client::new(&key).await;
-        key.zeroize();
-        Ok(Arc::new(Self { client: client? }))
+    pub async fn start(secret_key: Vec<u8>) -> Result<Arc<Self>, OmlError> {
+        let secret_key = Zeroizing::new(secret_key);
+        let mut key = Zeroizing::new([0u8; 32]);
+        if secret_key.len() != key.len() {
+            return Err(invalid("an app key is 32 bytes"));
+        }
+        key.copy_from_slice(&secret_key);
+        let client = Client::new(&key).await?;
+        Ok(Arc::new(Self {
+            client: Arc::new(client),
+            runtime: tokio::runtime::Handle::current(),
+        }))
     }
 
     /// This install's id, 64 lowercase hex digits: what the host lists the app under.
@@ -256,6 +293,8 @@ impl OmlClient {
         offer_text: String,
         manifest_json: String,
     ) -> Result<Arc<Pairing>, OmlError> {
+        // The offer holds the pairing secret.
+        let offer_text = Zeroizing::new(offer_text);
         let offer = read_offer(&offer_text)?;
         let manifest = manifest::parse(manifest_json.as_bytes(), V01_TYPES)
             .map_err(|error| invalid(format!("the manifest can't be used: {error}")))?;
@@ -338,18 +377,25 @@ impl Pairing {
         self.addresses.clone()
     }
 
-    /// When the host stops waiting for the person, as the host wrote it (RFC 3339).
+    /// When the host stops waiting for the person, as the host wrote it (RFC 3339), cleaned
+    /// and cut to 64 characters.
     #[must_use]
     pub fn expires_at(&self) -> String {
-        self.pending.expires_at.clone()
+        shown(&self.pending.expires_at, 64)
     }
 
-    /// Waits until the person decides, or the request expires.
+    /// Waits until the person decides, or the request expires. It never waits past the
+    /// time the request expires by this device's clock, however the host answers.
     pub async fn wait(&self) -> Result<PairingOutcome, OmlError> {
-        let state = self
-            .connection
-            .wait_for_pairing(&self.pending, POLL_EVERY)
-            .await?;
+        let left = self
+            .pending
+            .gives_up_at
+            .saturating_duration_since(std::time::Instant::now());
+        let waiting = self.connection.wait_for_pairing(&self.pending, POLL_EVERY);
+        let Ok(state) = tokio::time::timeout(left + POLL_EVERY, waiting).await else {
+            return Ok(PairingOutcome::Expired);
+        };
+        let state = state?;
         Ok(match state {
             PairingState::Approved(grant) => PairingOutcome::Approved {
                 grant_json: grant.to_string(),
@@ -401,7 +447,8 @@ impl HostLink {
 
     /// One request, for example `GET /oml/v0/capabilities` or `DELETE /oml/v0/grant`, with
     /// an optional JSON body as text. An error answer of the host comes back as
-    /// [`OmlError::Host`].
+    /// [`OmlError::Host`]. A call that takes longer than five minutes in all ends as
+    /// [`OmlError::TimedOut`].
     pub async fn call(
         &self,
         method: String,
@@ -414,7 +461,13 @@ impl HostLink {
             .as_deref()
             .map(|text| parse_json(text, "the body"))
             .transpose()?;
-        let reply = self.connection.call(method, &path, body.as_ref()).await?;
+        if !path.starts_with('/') || path.parse::<http::uri::PathAndQuery>().is_err() {
+            return Err(invalid("a path starts with / and is a valid URI path"));
+        }
+        let call = self.connection.call(method, &path, body.as_ref());
+        let reply = tokio::time::timeout(CALL_TOTAL, call)
+            .await
+            .map_err(|_| OmlError::TimedOut)??;
         Ok(Reply {
             status: reply.status.as_u16(),
             json: reply.json.to_string(),
@@ -425,19 +478,29 @@ impl HostLink {
     /// Starts a streamed chat (spec 04 §4.5). `body_json` is the request without `stream`.
     /// With `max_wait_ms` the host answers `queue_busy` at once instead of making the
     /// request wait longer than that.
+    ///
+    /// A host that goes quiet is given up on by the client's own limits. A host that keeps
+    /// sending text is not stopped unless `max_total_ms` is set: the answer then ends as
+    /// [`OmlError::TimedOut`] that long after this call. An app that sets no limit should
+    /// limit what it keeps of the answer itself.
     pub async fn chat(
         &self,
         body_json: String,
         max_wait_ms: Option<u64>,
+        max_total_ms: Option<u64>,
     ) -> Result<Arc<ChatAnswer>, OmlError> {
+        let end_by = max_total_ms
+            .and_then(|ms| tokio::time::Instant::now().checked_add(Duration::from_millis(ms)));
         let body = parse_json(&body_json, "the request")?;
         let max_wait = max_wait_ms.map(Duration::from_millis);
         let stream = self.connection.chat_stream(&body, max_wait).await?;
         let timings = stream.timings().into();
         let (cancel, _) = watch::channel(false);
         Ok(Arc::new(ChatAnswer {
-            stream: tokio::sync::Mutex::new(State::Open(Box::new(stream))),
+            turn: tokio::sync::Mutex::new(()),
+            state: Mutex::new(State::Open(Box::new(stream))),
             cancel,
+            end_by,
             timings: Mutex::new(timings),
         }))
     }
@@ -448,7 +511,8 @@ impl HostLink {
 pub enum ChatEvent {
     /// A piece of the answer. `text` is the new text of the first choice, where the piece
     /// has any; `json` is the whole `chat.completion.chunk`, for anything else an app wants
-    /// from it (a finish reason, usage, tool calls).
+    /// from it (a finish reason, usage, tool calls). The text is the model's: an app shows
+    /// it as it shows any text from outside.
     Chunk { text: Option<String>, json: String },
     /// The request waits in the host's queue. Either number may be unknown.
     Waiting {
@@ -459,18 +523,26 @@ pub enum ChatEvent {
 
 enum State {
     Open(Box<ChatStream>),
+    /// A [`ChatAnswer::next`] has the stream. If that call is dropped before it ends, the
+    /// stream goes with it and this stays: the answer is then cancelled.
+    Taken,
     /// The answer ended: completely, or with an error that [`ChatAnswer::next`] returned.
     Over,
     Cancelled,
 }
 
 /// A streamed chat answer. Read it with [`ChatAnswer::next`] until that returns nothing.
-/// To stop early, call [`ChatAnswer::cancel`] or let go of the object: both cancel the
-/// request on the host.
+/// To stop early, call [`ChatAnswer::cancel`], cancel a `next` that is waiting, or let go
+/// of the object: each cancels the request on the host.
 #[derive(uniffi::Object)]
 pub struct ChatAnswer {
-    stream: tokio::sync::Mutex<State>,
+    /// One `next` at a time.
+    turn: tokio::sync::Mutex<()>,
+    /// Never held across an `await`. `cancel` and the end of a `next` both decide under it,
+    /// so a cancel can't fall between a `next` reading the flag and giving the stream back.
+    state: Mutex<State>,
     cancel: watch::Sender<bool>,
+    end_by: Option<tokio::time::Instant>,
     timings: Mutex<Timings>,
 }
 
@@ -479,54 +551,84 @@ impl ChatAnswer {
     /// The next event, or nothing once the answer is complete. After an error the answer is
     /// over. One call at a time: a second caller waits for the first.
     pub async fn next(&self) -> Result<Option<ChatEvent>, OmlError> {
+        let _turn = self.turn.lock().await;
         let mut cancelled = self.cancel.subscribe();
-        let mut state = self.stream.lock().await;
-        let stream = match &mut *state {
-            State::Open(stream) => stream,
-            State::Over => return Ok(None),
-            State::Cancelled => return Err(OmlError::Cancelled),
+        let mut stream = {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            match std::mem::replace(&mut *state, State::Taken) {
+                State::Open(stream) => stream,
+                State::Over => {
+                    *state = State::Over;
+                    return Ok(None);
+                }
+                // `Taken` with nobody in a `next`: that call was dropped, and the stream
+                // with it.
+                State::Taken | State::Cancelled => {
+                    *state = State::Cancelled;
+                    return Err(OmlError::Cancelled);
+                }
+            }
+        };
+        let too_long = async {
+            match self.end_by {
+                Some(end_by) => tokio::time::sleep_until(end_by).await,
+                None => std::future::pending().await,
+            }
         };
         let next = tokio::select! {
-            // Dropping the stream is what cancels the request on the host.
-            _ = cancelled.wait_for(|cancelled| *cancelled) => {
-                *state = State::Cancelled;
-                return Err(OmlError::Cancelled);
-            }
-            next = stream.next() => next,
+            biased;
+            _ = cancelled.wait_for(|cancelled| *cancelled) => None,
+            () = too_long => Some(Err(OmlError::TimedOut)),
+            next = stream.next() => Some(next.map_err(OmlError::from)),
         };
         *self.timings.lock().unwrap_or_else(PoisonError::into_inner) = stream.timings().into();
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        // Dropping the stream is what cancels the request on the host.
+        let Some(next) = next.filter(|_| !*self.cancel.borrow()) else {
+            *state = State::Cancelled;
+            return Err(OmlError::Cancelled);
+        };
         match next {
-            Ok(Some(oml_client::ChatEvent::Chunk(chunk))) => Ok(Some(ChatEvent::Chunk {
-                text: chunk["choices"][0]["delta"]["content"]
-                    .as_str()
-                    .filter(|text| !text.is_empty())
-                    .map(str::to_owned),
-                json: chunk.to_string(),
-            })),
-            Ok(Some(oml_client::ChatEvent::Queue(fields))) => Ok(Some(ChatEvent::Waiting {
-                position: fields["position"].as_u64(),
-                estimated_wait_ms: fields["estimated_wait_ms"].as_u64(),
-            })),
+            Ok(Some(event)) => {
+                *state = State::Open(stream);
+                Ok(Some(match event {
+                    oml_client::ChatEvent::Chunk(chunk) => ChatEvent::Chunk {
+                        text: chunk["choices"][0]["delta"]["content"]
+                            .as_str()
+                            .filter(|text| !text.is_empty())
+                            .map(str::to_owned),
+                        json: chunk.to_string(),
+                    },
+                    oml_client::ChatEvent::Queue(fields) => ChatEvent::Waiting {
+                        position: fields["position"].as_u64(),
+                        estimated_wait_ms: fields["estimated_wait_ms"].as_u64(),
+                    },
+                }))
+            }
             Ok(None) => {
                 *state = State::Over;
                 Ok(None)
             }
             Err(error) => {
                 *state = State::Over;
-                Err(error.into())
+                Err(error)
             }
         }
     }
 
     /// Stops the answer: the host is told, and a [`ChatAnswer::next`] that waits returns
-    /// [`OmlError::Cancelled`]. Calling it after the end does nothing.
+    /// [`OmlError::Cancelled`], as does every later one. Calling it after the end does
+    /// nothing.
     pub fn cancel(&self) {
-        self.cancel.send_replace(true);
-        // No `next` is waiting: let go of the stream now.
-        if let Ok(mut state) = self.stream.try_lock()
-            && matches!(*state, State::Open(_))
-        {
-            *state = State::Cancelled;
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        match *state {
+            // No `next` has the stream: let go of it now.
+            State::Open(_) => *state = State::Cancelled,
+            // A `next` has it, and sees this before it gives the stream back.
+            State::Taken => {
+                self.cancel.send_replace(true);
+            }
+            State::Over | State::Cancelled => {}
         }
     }
 
@@ -578,6 +680,20 @@ mod tests {
             }
         );
         assert!(!needs_pairing_again(error));
+        // The host's words are cleaned and cut before an app can show them.
+        let mut loud = ApiError::new(ErrorType::Internal, "Up\u{202e}side\ndown. ".repeat(100));
+        loud.param = Some("a\u{7}b".into());
+        let OmlError::Host { message, param, .. } = OmlError::from(ClientError::Api(loud)) else {
+            panic!("not a host error");
+        };
+        // The cut text ends with a note of how much was left out.
+        assert!(
+            message.chars().count() <= MAX_MESSAGE_CHARS + 40,
+            "{message}"
+        );
+        assert!(!message.contains(['\u{202e}', '\n']), "{message}");
+        assert_eq!(param.as_deref(), Some("ab"));
+
         let revoked = ApiError::new(ErrorType::GrantRevoked, "No longer paired.");
         assert!(needs_pairing_again(ClientError::Api(revoked).into()));
         assert!(needs_pairing_again(OmlError::ClosedByHost));
