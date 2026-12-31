@@ -16,7 +16,7 @@ function fake(overrides: Partial<NativeOml> = {}) {
     },
     pair: async (...args: unknown[]) => void calls.push(['pair', ...args]),
     cancelPairing: async () => void calls.push(['cancelPairing']),
-    hosts: async () => [{ id: 'ab', name: 'Desk', pairedAt: 1, lastReachedAt: null }],
+    hosts: async () => [{ id: 'ab', name: 'Desk', pairedAt: 1, lastReachedAt: null, needsPairingAgain: false }],
     forget: async (hostId: string) => {
       calls.push(['forget', hostId]);
       return { toldHost: true };
@@ -90,7 +90,7 @@ test('pairing reports the phrase, then the end, and stops listening', () => {
   createOml(native).pair('offer', { oml: '0.1' }, (e) => events.push(e));
   const pairingId = calls[0]![1] as string;
   assert.deepEqual(calls[0], ['pair', pairingId, 'offer', '{"oml":"0.1"}']);
-  const host = { id: 'ab', name: 'Desk', pairedAt: 1, lastReachedAt: 1 };
+  const host = { id: 'ab', name: 'Desk', pairedAt: 1, lastReachedAt: 1, needsPairingAgain: false };
   send('onPairing', { pairingId: 'another', state: 'failed', error: revoked });
   send('onPairing', { pairingId, state: 'checkPhrase', phrase: '004010' } satisfies NativePairingEvent);
   send('onPairing', { pairingId, state: 'paired', host } satisfies NativePairingEvent);
@@ -211,7 +211,7 @@ test('a second pairing is refused here and does not end the first', () => {
   oml.pair('other', {}, (e) => second.push(e.state === 'failed' ? e.error.code : e.state)).cancel();
   assert.deepEqual(second, ['invalid_input']);
   assert.equal(calls.length, 1, 'the second pairing or its cancel reached the native side');
-  send('onPairing', { pairingId: calls[0]![1], state: 'paired', host: { id: 'ab', pairedAt: 1 } });
+  send('onPairing', { pairingId: calls[0]![1], state: 'paired', host: { id: 'ab', pairedAt: 1, needsPairingAgain: false } });
   assert.deepEqual(first, ['paired']);
   oml.pair('third', {}, () => {});
   assert.equal(calls.length, 2, 'a pairing after the first ended was refused');
@@ -235,15 +235,29 @@ test('a body with `stream` is refused before anything is sent', async () => {
   assert.equal(calls.length, 0);
 });
 
+test('a host marked on the native side as needing a new pairing is listed with the mark', async () => {
+  const { native } = fake({
+    hosts: async () => [
+      { id: 'ab', name: 'Desk', pairedAt: 1, lastReachedAt: 2, needsPairingAgain: true },
+      { id: 'cd', name: 'Laptop', pairedAt: 3, lastReachedAt: null, needsPairingAgain: false },
+    ],
+  });
+  const listed = await createOml(native).hosts();
+  assert.deepEqual(
+    listed.map((h) => [h.id, h.needsPairingAgain]),
+    [['ab', true], ['cd', false]],
+  );
+});
+
 test('values the native side leaves out arrive as null', async () => {
   const { native, send, calls } = fake({
     parseOffer: () => ({ hostId: 'ab', expiresAt: 10 }),
-    hosts: async () => [{ id: 'ab', pairedAt: 1 }],
+    hosts: async () => [{ id: 'ab', pairedAt: 1, needsPairingAgain: false }],
     chat: async () => ({ text: 'Hi', complete: true, timings: { connectMs: 1, firstByteMs: 2, totalMs: 3 } }),
   });
   const oml = createOml(native);
   assert.deepEqual(oml.parseOffer('x'), { hostName: null, hostId: 'ab', expiresAt: 10 });
-  assert.deepEqual(await oml.hosts(), [{ id: 'ab', name: null, pairedAt: 1, lastReachedAt: null }]);
+  assert.deepEqual(await oml.hosts(), [{ id: 'ab', name: null, pairedAt: 1, lastReachedAt: null, needsPairingAgain: false }]);
   const result = await oml.chat('ab', { model: 'chat', messages: [] });
   assert.deepEqual(
     { problem: result.problem, model: result.model, usage: result.usage, queue: result.timings.queueEstimateMs },
@@ -251,8 +265,10 @@ test('values the native side leaves out arrive as null', async () => {
   );
   const events: unknown[] = [];
   oml.pair('offer', {}, (e) => events.push(e));
-  send('onPairing', { pairingId: calls.find((c) => c[0] === 'pair')![1], state: 'paired', host: { id: 'ab', pairedAt: 1 } });
-  assert.deepEqual(events, [{ state: 'paired', host: { id: 'ab', name: null, pairedAt: 1, lastReachedAt: null } }]);
+  send('onPairing', { pairingId: calls.find((c) => c[0] === 'pair')![1], state: 'paired', host: { id: 'ab', pairedAt: 1, needsPairingAgain: false } });
+  assert.deepEqual(events, [
+    { state: 'paired', host: { id: 'ab', name: null, pairedAt: 1, lastReachedAt: null, needsPairingAgain: false } },
+  ]);
 });
 
 test('a native call that itself fails is `internal`, in every call', async () => {

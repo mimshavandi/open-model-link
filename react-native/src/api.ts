@@ -8,6 +8,12 @@ export type Host = {
   /** Unix time in seconds. */
   pairedAt: number;
   lastReachedAt: number | null;
+  /**
+   * True once a call to this host ended with `needsPairingAgain` (the host revoked this app,
+   * for one). Pairing again with the host, or a chat that ends complete, clears it. The host
+   * stays in the list until `forget`, so the app can offer to pair again or remove it.
+   */
+  needsPairingAgain: boolean;
 };
 
 export type OfferInfo = {
@@ -120,7 +126,7 @@ export class OmlError extends Error {
 }
 
 // The native side leaves a value that is absent out, so it arrives as `undefined`.
-type NativeHost = { id: string; name?: string | null; pairedAt: number; lastReachedAt?: number | null };
+type NativeHost = { id: string; name?: string | null; pairedAt: number; lastReachedAt?: number | null; needsPairingAgain: boolean };
 type Failed = { error: NativeError };
 type Subscription = { remove(): void };
 
@@ -206,7 +212,10 @@ function failed(value: unknown): value is Failed {
 }
 
 function host(from: NativeHost): Host {
-  return { id: from.id, name: from.name ?? null, pairedAt: from.pairedAt, lastReachedAt: from.lastReachedAt ?? null };
+  return {
+    id: from.id, name: from.name ?? null, pairedAt: from.pairedAt, lastReachedAt: from.lastReachedAt ?? null,
+    needsPairingAgain: from.needsPairingAgain,
+  };
 }
 
 // The one timer this file uses. It is in every JavaScript runtime; this file is checked
