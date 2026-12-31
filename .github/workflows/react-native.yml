@@ -1,0 +1,27 @@
+name: react-native
+
+on:
+  push:
+    branches: [main]
+    paths: ["react-native/**", ".github/workflows/react-native.yml"]
+  pull_request:
+    paths: ["react-native/**", ".github/workflows/react-native.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: react-native
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The lockfile's two dev tools only (typescript, @types/node); no install scripts run.
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      # tsc for src/ and the tests, then the node tests with the native part faked.
+      - run: npm run check
