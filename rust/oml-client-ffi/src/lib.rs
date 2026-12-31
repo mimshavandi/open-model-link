@@ -118,6 +118,10 @@ pub enum OmlError {
     /// this app. Don't retry without end; ask the person to pair again.
     #[error("the host closed the connection without an answer")]
     ClosedByHost,
+    /// The connection ended and the host did not close it: the device slept, the network
+    /// changed, or the client was closed. Connect again; there is no need to pair again.
+    #[error("the connection to the host was lost")]
+    ConnectionLost,
     /// A streamed answer ended before its end mark.
     #[error("the answer was cut off")]
     CutOff,
@@ -154,6 +158,7 @@ impl From<ClientError> for OmlError {
             ClientError::RelayNotSupported => Self::RelayNotSupported,
             ClientError::Unreachable(_) => Self::Unreachable { message },
             ClientError::ClosedByHost => Self::ClosedByHost,
+            ClientError::ConnectionLost => Self::ConnectionLost,
             ClientError::CutOff => Self::CutOff,
             ClientError::TimedOut(_) => Self::TimedOut,
             ClientError::PairingRequestTooLarge => Self::InvalidInput { message },
@@ -763,6 +768,7 @@ mod tests {
         let revoked = ApiError::new(ErrorType::GrantRevoked, "No longer paired.");
         assert!(needs_pairing_again(ClientError::Api(revoked).into()));
         assert!(needs_pairing_again(OmlError::ClosedByHost));
+        assert!(!needs_pairing_again(OmlError::ConnectionLost));
     }
 
     #[test]

@@ -53,6 +53,11 @@ It uses the data protection Keychain. Every iOS app has it. A macOS app has it o
 
 To try it against the [reference host](../rust/README.md#the-reference-host) on the same Mac, start the host with `--listen 127.0.0.1:<port>` and a model server, and run the app in the Simulator, which shares the Mac's network.
 
+### What it shows for a phone
+
+- **Leaving the app and coming back.** iOS suspends an app in the background, and its connection ends after about half a minute of silence. On the next message the example gets `ConnectionLost`, makes a new client and connection, and sends again. It does the same once when a kept connection was closed by the host, so that a restarted host is not taken for a revoked pairing. An answer that was arriving when the app was suspended stays on screen, marked as not complete.
+- **A host that can't be reached.** A refused local-network permission has no error of its own: it looks like a host that is not there. The example says both, names the place in Settings, and offers a button that opens the app's settings.
+
 ## Test
 
 ```sh

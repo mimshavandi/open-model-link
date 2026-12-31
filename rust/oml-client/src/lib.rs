@@ -48,6 +48,11 @@ pub enum ClientError {
     /// app (§1.6); don't retry without end.
     #[error("the host closed the connection without an answer")]
     ClosedByHost,
+    /// The connection ended and the host did not close it: nothing arrived for too long (the
+    /// device slept, the network changed), or this side closed it. Connect again; the pairing
+    /// is not in question.
+    #[error("the connection to the host was lost")]
+    ConnectionLost,
     /// A streamed answer ended before `data: [DONE]`.
     #[error("the answer was cut off")]
     CutOff,
@@ -348,7 +353,15 @@ impl HostConnection {
             head,
             idle: self.timeouts.idle,
         };
-        let response = oml_transport::exchange(&self.connection, request, waits).await?;
+        let response = oml_transport::exchange(&self.connection, request, waits)
+            .await
+            .map_err(|e| match e {
+                // Not the host hanging up (§1.6): the connection itself is gone.
+                ExchangeError::Closed(_) if oml_transport::lost(&self.connection) => {
+                    ClientError::ConnectionLost
+                }
+                other => other.into(),
+            })?;
         Ok((response, started, started.elapsed()))
     }
 
