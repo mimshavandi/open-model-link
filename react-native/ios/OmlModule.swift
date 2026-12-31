@@ -86,6 +86,18 @@ public class OmlModule: Module {
             }
         }
 
+        AsyncFunction("forgetAll") { (promise: Promise) in
+            let hosts = self.hosts
+            Task {
+                do {
+                    try await hosts.forgetAll()
+                    promise.resolve([String: Any]())
+                } catch {
+                    promise.resolve(["error": Self.fields(of: HostError(error))])
+                }
+            }
+        }
+
         AsyncFunction("chat") {
             (requestId: String, hostId: String, bodyJson: String, maxWaitMs: Double?, maxTotalMs: Double?,
                 promise: Promise) in
@@ -95,8 +107,10 @@ public class OmlModule: Module {
                     let outcome = try await hosts.chat(
                         hostId: hostId, requestId: requestId, bodyJson: bodyJson,
                         maxWaitMs: Self.milliseconds(maxWaitMs), maxTotalMs: Self.milliseconds(maxTotalMs),
-                        onDelta: { soFar in
-                            self?.sendEvent("onChatDelta", ["requestId": requestId, "soFar": soFar])
+                        onDelta: { piece, _ in
+                            // Only the new piece crosses: the whole text each time would be
+                            // quadratic work for a long answer.
+                            self?.sendEvent("onChatDelta", ["requestId": requestId, "piece": piece])
                         },
                         onWaiting: { position, estimatedWaitMs in
                             self?.sendEvent(

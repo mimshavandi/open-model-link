@@ -26,8 +26,11 @@ import threading
 HERE = pathlib.Path(__file__).resolve().parent
 RUST = HERE.parent.parent / "rust"
 ANSWER = ["Hello", " from", " the", " stub", " model."]
+# A request whose last message says this gets the first two words, then the model goes away.
+CUT_OFF = "Cut off."
+
 # The tests that pair, by the name of the variable their offer arrives in.
-OFFERS = ["OML_OFFER", "OML_OFFER_HOSTS", "OML_OFFER_KEY_FAILS"]
+OFFERS = ["OML_OFFER", "OML_OFFER_HOSTS", "OML_OFFER_KEY_FAILS", "OML_OFFER_RECONNECT"]
 # The test with this offer fails to keep its key after the host approved: the host must end
 # up with no grant.
 ENDS_WITHOUT_GRANT = "OML_OFFER_KEY_FAILS"
@@ -58,6 +61,11 @@ class StubModel(http.server.BaseHTTPRequestHandler):
             self.wfile.flush()
 
         chunk({"role": "assistant", "content": ""})
+        if request["messages"][-1].get("content") == CUT_OFF:
+            for word in ANSWER[:2]:
+                chunk({"content": word})
+            # No end of the answer: the connection just closes.
+            return
         for word in ANSWER:
             chunk({"content": word})
         chunk({}, "stop")
@@ -101,6 +109,7 @@ def main():
 
     with tempfile.TemporaryDirectory() as states:
         hosts = []
+        restarts = {}
         late = threading.Event()
 
         def too_late():
@@ -119,13 +128,17 @@ def main():
                 (state / "models.json").write_text(json.dumps([{
                     "id": "stub", "type": "chat", "context_tokens": 8192, "languages": ["en"],
                     "runs_on_this_computer": True}]))
+                listen = f"127.0.0.1:{free_udp_port()}"
+                upstream = f"http://127.0.0.1:{model.server_address[1]}"
                 hosts.append(subprocess.Popen(
-                    [host_program, "pair", "--listen", f"127.0.0.1:{free_udp_port()}",
-                     "--state", state, "--name", "Example host",
-                     "--upstream", f"http://127.0.0.1:{model.server_address[1]}"],
+                    [host_program, "pair", "--listen", listen,
+                     "--state", state, "--name", "Example host", "--upstream", upstream],
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
                     start_new_session=True))
-            code = run(hosts, destination, late)
+                # The same host again, from its saved state: for the test that needs a restart.
+                restarts[name] = [host_program, "run", "--listen", listen, "--state", state,
+                                  "--name", "Example host", "--upstream", upstream]
+            code = run(hosts, destination, late, restarts)
             if late.is_set():
                 print(f"stopped: not done after {DEADLINE_SECONDS} seconds", file=sys.stderr)
                 code = 1
@@ -188,7 +201,22 @@ class Person:
             self.host.stdin.flush()
 
 
-def run(hosts, destination, late):
+def restart(hosts, index, command):
+    """Stops a host and starts it again from its saved state, on the same port, so that
+    the app's kept connection is over but its grant is not."""
+    stop(hosts[index])
+    print(f"restarting the host of {OFFERS[index]}", flush=True)
+    hosts[index] = subprocess.Popen(
+        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, start_new_session=True)
+
+    def echo(host):
+        for line in host.stdout:
+            sys.stdout.write("host | " + line)
+
+    threading.Thread(target=echo, args=(hosts[index],), daemon=True).start()
+
+
+def run(hosts, destination, late, restarts):
     shown_by_app = set()
     tests_over = threading.Event()
     people = [Person(name, host, shown_by_app, tests_over) for name, host in zip(OFFERS, hosts)]
@@ -208,6 +236,9 @@ def run(hosts, destination, late):
             if line.startswith("OML-PHRASE "):
                 _, name, phrase = line.split(" ", 2)
                 shown_by_app.add((name, "".join(phrase.split())))
+            if line.startswith("OML-RESTART "):
+                name = line.split()[1]
+                restart(hosts, OFFERS.index(name), restarts[name])
             if "Test Case" in line or "Executed" in line or "error" in line or "** TEST" in line:
                 sys.stdout.write("test | " + line)
 

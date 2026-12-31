@@ -127,8 +127,10 @@ public actor PairedHosts {
     private var busy: [String: String] = [:]
     private var answers: [String: ChatAnswer] = [:]
     private var stopped: Set<String> = []
-    /// Chats stopped by name before they began here: a stop can overtake its chat.
-    private var stoppedEarlier: Set<String> = []
+    /// Chats stopped by name before they began here: a stop can overtake its chat. The
+    /// oldest goes first when there are too many, so a recent stop is never lost.
+    private var stoppedEarlier: [String] = []
+    private static let stoppedEarlierLimit = 32
     private var pairing: PairingRun?
 
     /// `directory` holds `hosts.json`; it is made if it is not there. `keychainService`
@@ -297,21 +299,44 @@ public actor PairedHosts {
         return told
     }
 
+    /// Removes the list of hosts and every key of this app's `keychainService`, for a list
+    /// that cannot be read (`storage`), which nothing else can mend. Call it only after the
+    /// person agreed: no host is told, so each still lists the app until its user revokes it
+    /// there. Afterwards the app has no hosts and can pair again. Refused while a pairing
+    /// runs, which could store a key meanwhile; running chats are stopped.
+    public func forgetAll() async throws {
+        guard pairing == nil else {
+            throw HostError(code: "invalid_input", message: "A pairing is running.")
+        }
+        for answer in answers.values { answer.cancel() }
+        for hostId in Array(open.keys) { await drop(hostId) }
+        // A pairing may have begun while this waited for the connections to close.
+        guard pairing == nil else {
+            throw HostError(code: "invalid_input", message: "A pairing is running.")
+        }
+        try KeyStore.deleteAll(service: keychainService)
+        if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
+    }
+
     // MARK: Chat
 
-    /// Sends a chat request and reports the answer as it grows. `bodyJson` is the request
-    /// without `stream`. One chat per host at a time; `requestId` is the caller's name for
+    /// Sends a chat request and reports the answer as it grows: `onDelta` gets each new
+    /// piece and the whole text so far, so a bridge can send only the piece. `bodyJson` is
+    /// the request without `stream`. One chat per host at a time; `requestId` is the caller's name for
     /// this one. Throws when nothing was answered. When part of an answer arrived, or the
     /// chat was stopped, returns what there is with `complete` false.
     public func chat(
         hostId: String, requestId: String = "", bodyJson: String, maxWaitMs: UInt64?, maxTotalMs: UInt64?,
-        onDelta: @Sendable (_ soFar: String) -> Void,
+        onDelta: @Sendable (_ piece: String, _ soFar: String) -> Void,
         onWaiting: @Sendable (_ position: UInt64?, _ estimatedWaitMs: UInt64?) -> Void
     ) async throws -> ChatOutcome {
         guard busy[hostId] == nil else {
             throw HostError(code: "invalid_input", message: "A chat with this host is already running.")
         }
-        if stoppedEarlier.remove(requestId) != nil { return Self.stoppedEarly }
+        if let at = stoppedEarlier.firstIndex(of: requestId) {
+            stoppedEarlier.remove(at: at)
+            return Self.stoppedEarly
+        }
         busy[hostId] = requestId
         defer {
             busy[hostId] = nil
@@ -358,7 +383,7 @@ public actor PairedHosts {
 
     private func read(
         _ answer: ChatAnswer, from hostId: String,
-        onDelta: @Sendable (String) -> Void,
+        onDelta: @Sendable (String, String) -> Void,
         onWaiting: @Sendable (UInt64?, UInt64?) -> Void
     ) async -> ChatOutcome {
         var outcome = ChatOutcome(text: "", complete: false, timings: answer.timings())
@@ -378,7 +403,7 @@ public actor PairedHosts {
                     }
                     if let text, !text.isEmpty {
                         outcome.text += text
-                        onDelta(outcome.text)
+                        onDelta(text, outcome.text)
                     }
                 }
             }
@@ -400,9 +425,9 @@ public actor PairedHosts {
     public func stopChat(hostId: String, requestId: String? = nil) {
         guard let running = busy[hostId], requestId == nil || requestId == running else {
             // Not running: either it is over, or it has not begun here yet.
-            if let requestId, busy[hostId] == nil {
-                if stoppedEarlier.count >= 32 { stoppedEarlier.removeAll() }
-                stoppedEarlier.insert(requestId)
+            if let requestId, busy[hostId] == nil, !stoppedEarlier.contains(requestId) {
+                if stoppedEarlier.count >= Self.stoppedEarlierLimit { stoppedEarlier.removeFirst() }
+                stoppedEarlier.append(requestId)
             }
             return
         }

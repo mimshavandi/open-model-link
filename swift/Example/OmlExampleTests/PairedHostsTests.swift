@@ -28,7 +28,7 @@ final class PairedHostsTests: XCTestCase {
         do {
             _ = try await hosts.chat(
                 hostId: String(repeating: "ab", count: 32), bodyJson: "{}", maxWaitMs: nil,
-                maxTotalMs: nil, onDelta: { _ in }, onWaiting: { _, _ in })
+                maxTotalMs: nil, onDelta: { _, _ in }, onWaiting: { _, _ in })
             XCTFail("a chat with an unknown host was sent")
         } catch let error as HostError {
             XCTAssertEqual(error.code, "not_paired")
@@ -43,13 +43,13 @@ final class PairedHostsTests: XCTestCase {
         // Nothing is looked up or sent for the stopped one, so it does not fail either.
         let stopped = try await hosts.chat(
             hostId: host, requestId: "one", bodyJson: "{}", maxWaitMs: nil, maxTotalMs: nil,
-            onDelta: { _ in }, onWaiting: { _, _ in })
+            onDelta: { _, _ in }, onWaiting: { _, _ in })
         XCTAssertFalse(stopped.complete)
         XCTAssertEqual(stopped.problem?.code, "cancelled")
         do {
             _ = try await hosts.chat(
                 hostId: host, requestId: "two", bodyJson: "{}", maxWaitMs: nil, maxTotalMs: nil,
-                onDelta: { _ in }, onWaiting: { _, _ in })
+                onDelta: { _, _ in }, onWaiting: { _, _ in })
             XCTFail("the stop reached another chat")
         } catch let error as HostError {
             XCTAssertEqual(error.code, "not_paired")
@@ -81,6 +81,48 @@ final class PairedHostsTests: XCTestCase {
         }
         XCTAssertEqual(try keys.load(), key, "the key was deleted although the host is still listed")
         XCTAssertEqual(try Data(contentsOf: file), Data("not a list".utf8))
+    }
+
+    func testForgetAllMendsAListThatCannotBeRead() async throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appendingPathComponent("hosts.json")
+        try Data("not a list".utf8).write(to: file)
+        let one = KeyStore(service: service, account: String(repeating: "ab", count: 32))
+        let two = KeyStore(service: service, account: String(repeating: "cd", count: 32))
+        let other = KeyStore(service: service + ".other", account: String(repeating: "ab", count: 32))
+        try one.save(generateKey())
+        try two.save(generateKey())
+        try other.save(generateKey())
+        defer { try? other.delete() }
+        let hosts = PairedHosts(directory: directory, keychainService: service)
+        try await hosts.forgetAll()
+        let list = try await hosts.list()
+        XCTAssertEqual(list, [])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertNil(try one.load())
+        XCTAssertNil(try two.load())
+        XCTAssertNotNil(try other.load(), "a key of another service was removed")
+        // Nothing there: still no error.
+        try await hosts.forgetAll()
+    }
+
+    func testTheOldestStopThatArrivedFirstIsTheOneDropped() async throws {
+        let hosts = PairedHosts(directory: directory, keychainService: service)
+        let host = String(repeating: "ab", count: 32)
+        for n in 0...32 { await hosts.stopChat(hostId: host, requestId: "r\(n)") }
+        // 33 stops, room for 32: the first went, the last is kept.
+        let newest = try await hosts.chat(
+            hostId: host, requestId: "r32", bodyJson: "{}", maxWaitMs: nil, maxTotalMs: nil,
+            onDelta: { _, _ in }, onWaiting: { _, _ in })
+        XCTAssertEqual(newest.problem?.code, "cancelled")
+        do {
+            _ = try await hosts.chat(
+                hostId: host, requestId: "r0", bodyJson: "{}", maxWaitMs: nil, maxTotalMs: nil,
+                onDelta: { _, _ in }, onWaiting: { _, _ in })
+            XCTFail("the oldest stop was kept")
+        } catch let error as HostError {
+            XCTAssertEqual(error.code, "not_paired")
+        }
     }
 
     func testAHostWhoseKeyIsNotOnThisDeviceIsNotListed() async throws {
@@ -190,7 +232,7 @@ final class PairedHostsTests: XCTestCase {
         let body = try chatBody(capability: "chat", messages: [("user", "Say hello.")])
         let outcome = try await again.chat(
             hostId: host.id, bodyJson: body, maxWaitMs: nil, maxTotalMs: 60_000,
-            onDelta: { grown.add(.checkPhrase($0)) }, onWaiting: { _, _ in })
+            onDelta: { _, soFar in grown.add(.checkPhrase(soFar)) }, onWaiting: { _, _ in })
         XCTAssertEqual(outcome.text, "Hello from the stub model.")
         XCTAssertTrue(outcome.complete)
         XCTAssertNil(outcome.problem)
@@ -200,7 +242,7 @@ final class PairedHostsTests: XCTestCase {
         // A second message, with the connection of the first still kept.
         let second = try await again.chat(
             hostId: host.id, bodyJson: body, maxWaitMs: nil, maxTotalMs: 60_000,
-            onDelta: { _ in }, onWaiting: { _, _ in })
+            onDelta: { _, _ in }, onWaiting: { _, _ in })
         XCTAssertTrue(second.complete)
 
         // Forgetting tells the host, and removes the key and the entry.
@@ -212,11 +254,56 @@ final class PairedHostsTests: XCTestCase {
         do {
             _ = try await again.chat(
                 hostId: host.id, bodyJson: body, maxWaitMs: nil, maxTotalMs: 60_000,
-                onDelta: { _ in }, onWaiting: { _, _ in })
+                onDelta: { _, _ in }, onWaiting: { _, _ in })
             XCTFail("a chat with a forgotten host was sent")
         } catch let error as HostError {
             XCTAssertEqual(error.code, "not_paired")
         }
+    }
+}
+
+extension PairedHostsTests {
+    /// A kept connection that the host's restart ended, and an answer cut off by the model.
+    /// The request is sent again only when sending it failed; once the host has the request it
+    /// is never sent twice, since the host may already be working on it.
+    func testSendsAgainOnANewConnectionAfterTheHostRestartedAndKeepsAPartAnswer() async throws {
+        guard let offerText = ProcessInfo.processInfo.environment["OML_OFFER_RECONNECT"] else {
+            throw XCTSkip("No host: run this through run-in-simulator.py")
+        }
+        let hosts = PairedHosts(directory: directory, keychainService: service)
+        let steps = Steps()
+        await hosts.pair(offerText: offerText, manifestJson: exampleManifest) { step in
+            if case let .checkPhrase(phrase) = step { print("OML-PHRASE OML_OFFER_RECONNECT \(phrase)") }
+            steps.add(step)
+        }
+        guard case let .paired(host)? = steps.all.last else { return XCTFail("\(steps.all)") }
+        let hello = try chatBody(capability: "chat", messages: [("user", "Say hello.")])
+        let first = try await hosts.chat(
+            hostId: host.id, bodyJson: hello, maxWaitMs: nil, maxTotalMs: 60_000,
+            onDelta: { _, _ in }, onWaiting: { _, _ in })
+        XCTAssertTrue(first.complete)
+
+        // The script restarts the host on the same port. The connection kept from the first
+        // chat is then over, and the next chat goes out once more on a new one.
+        print("OML-RESTART OML_OFFER_RECONNECT")
+        try await Task.sleep(nanoseconds: 6_000_000_000)
+        let again = try await hosts.chat(
+            hostId: host.id, bodyJson: hello, maxWaitMs: nil, maxTotalMs: 60_000,
+            onDelta: { _, _ in }, onWaiting: { _, _ in })
+        XCTAssertEqual(again.text, "Hello from the stub model.")
+        XCTAssertTrue(again.complete)
+
+        // The model stops after two words: what arrived is kept, and it says it ended early.
+        let pieces = Steps()
+        let cut = try await hosts.chat(
+            hostId: host.id, bodyJson: try chatBody(capability: "chat", messages: [("user", "Cut off.")]),
+            maxWaitMs: nil, maxTotalMs: 60_000,
+            onDelta: { piece, _ in pieces.add(.checkPhrase(piece)) }, onWaiting: { _, _ in })
+        XCTAssertEqual(cut.text, "Hello from")
+        XCTAssertFalse(cut.complete)
+        XCTAssertNotNil(cut.problem)
+        XCTAssertEqual(pieces.all, [.checkPhrase("Hello"), .checkPhrase(" from")], "pieces, not the text so far")
+        _ = try? await hosts.forget(hostId: host.id)
     }
 }
 
