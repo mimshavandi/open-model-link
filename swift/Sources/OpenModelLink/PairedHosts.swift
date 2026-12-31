@@ -9,10 +9,30 @@ public struct PairedHost: Codable, Sendable, Equatable {
     /// Unix time in seconds.
     public var pairedAt: UInt64
     public var lastReachedAt: UInt64?
+    /// True once a call to this host ended in an error that says to pair again (the host
+    /// revoked the app, or refused a new connection). The device learns of a revoke only on
+    /// its next contact, so the mark comes from that call. Pairing again with the host, or a
+    /// chat that ends complete, clears it. The host stays listed until the app forgets it.
+    public var needsPairingAgain: Bool
 
-    public init(id: String, name: String?, addresses: [String], pairedAt: UInt64, lastReachedAt: UInt64?) {
+    public init(
+        id: String, name: String?, addresses: [String], pairedAt: UInt64, lastReachedAt: UInt64?,
+        needsPairingAgain: Bool = false
+    ) {
         (self.id, self.name, self.addresses) = (id, name, addresses)
         (self.pairedAt, self.lastReachedAt) = (pairedAt, lastReachedAt)
+        self.needsPairingAgain = needsPairingAgain
+    }
+
+    // A list saved before the mark existed has no such field: no mark.
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        name = try values.decodeIfPresent(String.self, forKey: .name)
+        addresses = try values.decode([String].self, forKey: .addresses)
+        pairedAt = try values.decode(UInt64.self, forKey: .pairedAt)
+        lastReachedAt = try values.decodeIfPresent(UInt64.self, forKey: .lastReachedAt)
+        needsPairingAgain = try values.decodeIfPresent(Bool.self, forKey: .needsPairingAgain) ?? false
     }
 }
 
@@ -361,6 +381,8 @@ public actor PairedHosts {
             return Self.stoppedEarly
         }
         busy[hostId] = requestId
+        // The key this chat uses: a mark is only for the pairing it was sent under.
+        let key = (try? keys(for: hostId).load()) ?? nil
         defer {
             busy[hostId] = nil
             answers[hostId] = nil
@@ -375,7 +397,7 @@ public actor PairedHosts {
                     bodyJson: bodyJson, maxWaitMs: maxWaitMs, maxTotalMs: maxTotalMs)
                 answers[hostId] = answer
                 if stopped.contains(hostId) { answer.cancel() }
-                let outcome = await read(answer, from: hostId, onDelta: onDelta, onWaiting: onWaiting)
+                let outcome = await read(answer, from: hostId, key: key, onDelta: onDelta, onWaiting: onWaiting)
                 if outcome.text.isEmpty, let problem = outcome.problem, problem.code != "cancelled" {
                     throw problem
                 }
@@ -392,7 +414,9 @@ public actor PairedHosts {
                 case OmlError.Cancelled, OmlError.Host: break
                 default: await drop(hostId)
                 }
-                throw HostError(error)
+                let failure = HostError(error)
+                if failure.needsPairingAgain { markNeedsPairingAgain(hostId, key: key) }
+                throw failure
             }
         }
     }
@@ -409,7 +433,7 @@ public actor PairedHosts {
     }
 
     private func read(
-        _ answer: ChatAnswer, from hostId: String,
+        _ answer: ChatAnswer, from hostId: String, key: Data?,
         onDelta: @Sendable (String, String) -> Void,
         onWaiting: @Sendable (UInt64?, UInt64?) -> Void
     ) async -> ChatOutcome {
@@ -440,7 +464,9 @@ public actor PairedHosts {
             // What arrived stays. After Stop the connection is still good; after anything
             // else the next request starts with a new one.
             if case OmlError.Cancelled = error {} else { await drop(hostId) }
-            outcome.problem = HostError(error)
+            let problem = HostError(error)
+            if problem.needsPairingAgain { markNeedsPairingAgain(hostId, key: key) }
+            outcome.problem = problem
         }
         outcome.timings = answer.timings()
         return outcome
@@ -509,6 +535,21 @@ public actor PairedHosts {
         var hosts = try saved()
         guard let at = hosts.firstIndex(where: { $0.id == hostId }) else { return }
         hosts[at].lastReachedAt = UInt64(Date().timeIntervalSince1970)
+        hosts[at].needsPairingAgain = false
         try save(hosts)
+    }
+
+    /// Marks a host whose call said to pair again. The error the call ends with already
+    /// tells the app; if the list cannot be read or written here, that error stays the one
+    /// reported, and the next call that reads the list reports `storage`. Only while the
+    /// host's key is still `key`, the one the call used: a host paired again meanwhile is
+    /// not marked by a call made under its old pairing.
+    private func markNeedsPairingAgain(_ hostId: String, key: Data?) {
+        guard let key, (try? keys(for: hostId).load()) == key else { return }
+        guard var hosts = try? saved(), let at = hosts.firstIndex(where: { $0.id == hostId }),
+            !hosts[at].needsPairingAgain
+        else { return }
+        hosts[at].needsPairingAgain = true
+        try? save(hosts)
     }
 }

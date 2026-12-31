@@ -403,6 +403,70 @@ extension PairedHostsTests {
     }
 }
 
+extension PairedHostsTests {
+    /// After the host's user revokes the app, the next chat says to pair again, and the
+    /// host stays listed with that mark until the app forgets it.
+    func testAHostThatRevokedTheAppIsListedAsNeedingANewPairing() async throws {
+        guard let offerText = ProcessInfo.processInfo.environment["OML_OFFER_REVOKE"] else {
+            throw XCTSkip("No host: run this through run-in-simulator.py")
+        }
+        let hosts = PairedHosts(directory: directory, keychainService: service)
+        let steps = Steps()
+        await hosts.pair(offerText: offerText, manifestJson: exampleManifest) { step in
+            if case let .checkPhrase(phrase) = step { print("OML-PHRASE OML_OFFER_REVOKE \(phrase)") }
+            steps.add(step)
+        }
+        guard case let .paired(host)? = steps.all.last else { return XCTFail("\(steps.all)") }
+        XCTAssertFalse(host.needsPairingAgain)
+        let hello = try chatBody(capability: "chat", messages: [("user", "Say hello.")])
+        let first = try await hosts.chat(
+            hostId: host.id, bodyJson: hello, maxWaitMs: nil, maxTotalMs: 60_000,
+            onDelta: { _, _ in }, onWaiting: { _, _ in })
+        XCTAssertTrue(first.complete)
+        let before = try await hosts.list()
+        XCTAssertEqual(before.map(\.needsPairingAgain), [false])
+
+        // A chat that ends complete clears a mark.
+        let file = directory.appendingPathComponent("hosts.json")
+        let marked = try String(contentsOf: file, encoding: .utf8)
+            .replacingOccurrences(of: #""needsPairingAgain":false"#, with: #""needsPairingAgain":true"#)
+        try marked.write(to: file, atomically: true, encoding: .utf8)
+        let markedNow = try await hosts.list()
+        XCTAssertEqual(markedNow.map(\.needsPairingAgain), [true])
+        let clearing = try await hosts.chat(
+            hostId: host.id, bodyJson: hello, maxWaitMs: nil, maxTotalMs: 60_000,
+            onDelta: { _, _ in }, onWaiting: { _, _ in })
+        XCTAssertTrue(clearing.complete)
+        let cleared = try await hosts.list()
+        XCTAssertEqual(cleared.map(\.needsPairingAgain), [false])
+
+        print("OML-REVOKE OML_OFFER_REVOKE")
+        try await Task.sleep(nanoseconds: 2_000_000_000)
+        do {
+            _ = try await hosts.chat(
+                hostId: host.id, bodyJson: hello, maxWaitMs: nil, maxTotalMs: 60_000,
+                onDelta: { _, _ in }, onWaiting: { _, _ in })
+            XCTFail("a revoked app was answered")
+        } catch let error as HostError {
+            XCTAssertTrue(error.needsPairingAgain, "\(error.code): \(error.message)")
+        }
+        let listed = try await hosts.list()
+        XCTAssertEqual(listed.map(\.id), [host.id], "still listed until forgotten")
+        XCTAssertEqual(listed.map(\.needsPairingAgain), [true])
+        _ = try? await hosts.forget(hostId: host.id)
+        let after = try await hosts.list()
+        XCTAssertEqual(after, [])
+    }
+
+    /// A list saved before the mark existed reads as hosts with no mark.
+    func testAListSavedBeforeTheMarkReadsWithoutIt() throws {
+        let old = #"[{"id":"ab","name":"Desk","addresses":["127.0.0.1:1"],"pairedAt":1}]"#
+        let host = try JSONDecoder().decode([PairedHost].self, from: Data(old.utf8))
+        XCTAssertEqual(host, [PairedHost(id: "ab", name: "Desk", addresses: ["127.0.0.1:1"], pairedAt: 1, lastReachedAt: nil)])
+        XCTAssertFalse(host[0].needsPairingAgain)
+    }
+}
+
 /// Collects what a callback reports, from whatever thread it is called on.
 private final class Steps: @unchecked Sendable {
     private let lock = NSLock()

@@ -165,6 +165,7 @@ public class OmlModule: Module {
         present([
             "id": host.id, "name": host.name, "pairedAt": Double(host.pairedAt),
             "lastReachedAt": host.lastReachedAt.map { Double($0) },
+            "needsPairingAgain": host.needsPairingAgain,
         ])
     }
 

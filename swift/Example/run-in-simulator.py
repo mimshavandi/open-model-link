@@ -30,7 +30,8 @@ ANSWER = ["Hello", " from", " the", " stub", " model."]
 CUT_OFF = "Cut off."
 
 # The tests that pair, by the name of the variable their offer arrives in.
-OFFERS = ["OML_OFFER", "OML_OFFER_HOSTS", "OML_OFFER_KEY_FAILS", "OML_OFFER_RECONNECT", "OML_OFFER_FORGET"]
+OFFERS = ["OML_OFFER", "OML_OFFER_HOSTS", "OML_OFFER_KEY_FAILS", "OML_OFFER_RECONNECT", "OML_OFFER_FORGET",
+          "OML_OFFER_REVOKE"]
 # The test with this offer fails to keep its key after the host approved: the host must end
 # up with no grant.
 ENDS_WITHOUT_GRANT = "OML_OFFER_KEY_FAILS"
@@ -160,6 +161,8 @@ class Person:
         self.tests_over = tests_over
         self.approved = threading.Event()
         self.no_grant = threading.Event()
+        # The app id the host showed on its approval screen: what `revoke` needs.
+        self.app_id = None
         # The offer is the line after the host's sentence about copying it.
         self.offer = None
         for line in host.stdout:
@@ -172,6 +175,8 @@ class Person:
         answered = False
         for line in self.host.stdout:
             sys.stdout.write("host | " + line)
+            if line.startswith("App id:"):
+                self.app_id = line.split(":", 1)[1].strip()
             if line.startswith("Check phrase:") and not answered:
                 answered = True
                 phrase = "".join(line.split(":", 1)[1].split())
@@ -181,6 +186,12 @@ class Person:
                 self.approved.set()
             if line.startswith("No app is paired."):
                 self.no_grant.set()
+
+    def revoke(self):
+        """Revokes the app this host approved, as its user would."""
+        print(f"revoking the app at the host of {self.name}", flush=True)
+        self.host.stdin.write(f"revoke {self.app_id}\n")
+        self.host.stdin.flush()
 
     def has_no_grant(self):
         """Asks the host for its list of paired apps, as its user would."""
@@ -236,6 +247,8 @@ def run(hosts, destination, late, restarts):
             if line.startswith("OML-PHRASE "):
                 _, name, phrase = line.split(" ", 2)
                 shown_by_app.add((name, "".join(phrase.split())))
+            if line.startswith("OML-REVOKE "):
+                people[OFFERS.index(line.split()[1])].revoke()
             if line.startswith("OML-RESTART "):
                 name = line.split()[1]
                 restart(hosts, OFFERS.index(name), restarts[name])
