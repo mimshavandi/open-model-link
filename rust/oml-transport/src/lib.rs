@@ -22,7 +22,8 @@ use oml_proto::EndpointId;
 mod http1;
 
 pub use http1::{
-    Body, BodySender, ExchangeError, RequestBody, ResponseBody, Waits, exchange, serve,
+    Body, BodySender, ExchangeError, PROBE, RequestBody, ResponseBody, Waits, exchange, probe_wait,
+    serve,
 };
 pub use iroh::Endpoint;
 pub use iroh::endpoint::{Connection, Incoming};

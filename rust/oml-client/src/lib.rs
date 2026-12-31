@@ -7,6 +7,7 @@
 //! Every exchange reports [`Timings`], taken at the same points each time.
 
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -218,6 +219,7 @@ impl Client {
             app_id: self.id(),
             host_id: *host,
             connect: started.elapsed(),
+            used: AtomicBool::new(false),
         })
     }
 
@@ -248,6 +250,9 @@ pub struct HostConnection {
     host_id: EndpointId,
     connect: Duration,
     timeouts: Timeouts,
+    /// Set once a request has gone out on this connection: a chat after that watches for a
+    /// host that is gone (see [`oml_transport::exchange`]).
+    used: AtomicBool,
 }
 
 /// A pairing request the host accepted (§1.3 step 4): show [`Pending::phrase`] until the
@@ -298,7 +303,7 @@ impl HostConnection {
         body: Option<&Value>,
     ) -> Result<Reply, ClientError> {
         let (response, started, first_byte) = self
-            .send(method, path, body, &[], self.timeouts.response)
+            .send(method, path, body, &[], self.timeouts.response, false)
             .await?;
         let status = response.status();
         let bytes = read_body(response.into_body()).await?;
@@ -333,6 +338,7 @@ impl HostConnection {
         body: Option<&Value>,
         headers: &[(&'static str, String)],
         head: Duration,
+        probe: bool,
     ) -> Result<(http::Response<ResponseBody>, Instant, Duration), ClientError> {
         let mut request = Request::builder().method(method).uri(path);
         for (name, value) in headers {
@@ -349,9 +355,13 @@ impl HostConnection {
             .body(bytes)
             .map_err(|e| ClientError::Protocol(e.to_string()))?;
         let started = Instant::now();
+        // Only a chat on a connection that has carried a request before, which may have
+        // outlived its host. Not pairing, and not a fresh connection.
+        let reused = self.used.swap(true, Ordering::Relaxed);
         let waits = Waits {
             head,
             idle: self.timeouts.idle,
+            probe: probe && reused,
         };
         let response = oml_transport::exchange(&self.connection, request, waits)
             .await
@@ -510,6 +520,7 @@ impl HostConnection {
                 Some(&body),
                 &headers,
                 head,
+                true,
             )
             .await?;
         let status = response.status();
