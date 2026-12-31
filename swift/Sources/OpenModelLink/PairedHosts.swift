@@ -344,10 +344,14 @@ public actor PairedHosts {
     /// person agreed: no host is told, so each still lists the app until its user revokes it
     /// there. Afterwards the app has no hosts and can pair again. Refused while a pairing
     /// runs, which could store a key meanwhile; running chats are stopped, and a chat
-    /// started while this runs is `not_paired`.
+    /// started while this runs is `not_paired`. A second call while one runs is
+    /// `invalid_input`.
     public func forgetAll() async throws {
         guard pairing == nil else {
             throw HostError(code: "invalid_input", message: "A pairing is running.")
+        }
+        guard !forgettingAll else {
+            throw HostError(code: "invalid_input", message: "Forgetting every host is already running.")
         }
         forgettingAll = true
         defer { forgettingAll = false }
@@ -366,7 +370,9 @@ public actor PairedHosts {
             failure = error
         }
         // Connections a chat kept while the drops above waited, dropped however this ends.
-        // With the keys gone, nothing connects any more.
+        // With the keys gone, nothing connects any more. If deleting failed, a chat that
+        // began earlier may still keep a connection made during this drop; `link(to:)`
+        // uses it only for a host still in the list, with its key still there.
         for hostId in Array(open.keys) { await drop(hostId) }
         if let failure { throw failure }
     }
