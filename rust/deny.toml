@@ -1,6 +1,18 @@
 # cargo-deny for the Rust crates (rust/). Every dependency's licence must be on this list.
 [graph]
 all-features = true
+# The platforms the crates are built for. Dependencies that only exist for other targets (for
+# example browsers) are not part of any build and are not checked.
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "aarch64-apple-ios",
+    "aarch64-apple-ios-sim",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+    "aarch64-linux-android",
+]
 
 [advisories]
 version = 2
@@ -14,6 +26,8 @@ allow = ["Apache-2.0", "MIT", "MIT-0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "U
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+# The workspace's own crates depend on each other by path; nothing is published.
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"

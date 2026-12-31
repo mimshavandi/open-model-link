@@ -1,0 +1,129 @@
+//! The Open Model Link transport (spec 02): an iroh endpoint with every outside service off,
+//! and one HTTP/1.1 exchange per bidirectional QUIC stream.
+//!
+//! - [`bind`] makes an endpoint for a host or an app. It uses no relay, publishes its address
+//!   nowhere, looks addresses up nowhere, and never asks the router to open a port (§2.5).
+//!   Port mapping isn't even in the build: iroh is compiled without its `portmapper` feature.
+//! - [`connect`] dials a host by its endpoint id at direct addresses, with ALPN `oml/0.1`.
+//!   It never sends 0-RTT data (§2.1): this crate has no call that does.
+//! - [`exchange`] is the app's side of one request (§2.6); [`serve`] is the host's side.
+
+use std::net::SocketAddr;
+
+use iroh::endpoint::{
+    Connection, NetReportConfig, PortmapperConfig, RecvStream, SendStream, VarInt, presets,
+};
+use iroh::{EndpointAddr, PublicKey, RelayMode, SecretKey};
+use oml_proto::EndpointId;
+
+mod http1;
+
+pub use http1::{Body, BodySender, ExchangeError, RequestBody, ResponseBody, exchange, serve};
+pub use iroh::Endpoint;
+
+/// The ALPN identifier of this draft (§2.1).
+pub const ALPN: &[u8] = b"oml/0.1";
+
+/// The QUIC error code this crate resets a stream with to cancel its request (§2.6). The spec
+/// gives the code no meaning; closing the stream is what cancels.
+pub const CANCEL_CODE: u32 = 0;
+
+/// Which side an endpoint is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// Accepts `oml/0.1` connections.
+    Host,
+    /// Only dials.
+    App,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum TransportError {
+    #[error("the endpoint could not start: {0}")]
+    Bind(String),
+    #[error("the address {0} can't be used: {1}")]
+    BindAddr(SocketAddr, String),
+    #[error("{0} is not an Ed25519 public key")]
+    NotAKey(EndpointId),
+    #[error("no address to reach the host at: the offer had none and none was saved")]
+    NoAddress,
+    #[error("the host could not be reached: {0}")]
+    Connect(String),
+    #[error("the other side is not the expected endpoint")]
+    WrongPeer,
+}
+
+/// Starts an endpoint with the given long-term key.
+///
+/// `bind_addrs` are the local addresses to listen on; empty means every interface, on a port
+/// the system picks. A host should pass the local-network addresses it wants to serve.
+pub async fn bind(
+    role: Role,
+    secret_key: &[u8; 32],
+    bind_addrs: &[SocketAddr],
+) -> Result<Endpoint, TransportError> {
+    // The minimal preset sets only the TLS provider: no address lookup service, no relays. The calls below repeat
+    // that on purpose, so that a change of iroh's defaults can't turn an outside service on.
+    let mut builder = iroh::endpoint::Builder::new(presets::Minimal)
+        .secret_key(SecretKey::from_bytes(secret_key))
+        .relay_mode(RelayMode::Disabled)
+        .clear_relay_transports()
+        .clear_address_lookup()
+        .portmapper_config(PortmapperConfig::Disabled)
+        .net_report_config(NetReportConfig::minimal());
+    if !bind_addrs.is_empty() {
+        builder = builder.clear_ip_transports();
+        for addr in bind_addrs {
+            builder = builder
+                .bind_addr(*addr)
+                .map_err(|e| TransportError::BindAddr(*addr, e.to_string()))?;
+        }
+    }
+    if role == Role::Host {
+        builder = builder.alpns(vec![ALPN.to_vec()]);
+    }
+    builder
+        .bind()
+        .await
+        .map_err(|e| TransportError::Bind(e.to_string()))
+}
+
+/// The endpoint's own id.
+pub fn id_of(endpoint: &Endpoint) -> EndpointId {
+    EndpointId::from_bytes(*endpoint.id().as_bytes())
+}
+
+/// The id the other side of a connection proved in the handshake. It is the only credential
+/// (§2.6).
+pub fn remote_id(connection: &Connection) -> EndpointId {
+    EndpointId::from_bytes(*connection.remote_id().as_bytes())
+}
+
+/// Dials `host` at direct addresses and waits for the handshake, which proves the other side
+/// holds the key for `host` (§1.3 step 1).
+pub async fn connect(
+    endpoint: &Endpoint,
+    host: &EndpointId,
+    addrs: &[SocketAddr],
+) -> Result<Connection, TransportError> {
+    if addrs.is_empty() {
+        return Err(TransportError::NoAddress);
+    }
+    let key = PublicKey::from_bytes(host.as_bytes()).map_err(|_| TransportError::NotAKey(*host))?;
+    let mut addr = EndpointAddr::new(key);
+    for ip in addrs {
+        addr = addr.with_ip_addr(*ip);
+    }
+    let connection = endpoint
+        .connect(addr, ALPN)
+        .await
+        .map_err(|e| TransportError::Connect(e.to_string()))?;
+    if remote_id(&connection) != *host {
+        connection.close(VarInt::from_u32(0), b"");
+        return Err(TransportError::WrongPeer);
+    }
+    Ok(connection)
+}
+
+/// One request's stream pair, as one duplex for HTTP.
+pub(crate) type Duplex = tokio::io::Join<RecvStream, SendStream>;

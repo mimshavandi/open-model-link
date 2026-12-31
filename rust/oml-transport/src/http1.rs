@@ -1,0 +1,231 @@
+//! One HTTP/1.1 exchange on one bidirectional QUIC stream (spec 02 §2.6).
+
+use std::convert::Infallible;
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
+use bytes::Bytes;
+use http::{HeaderValue, Request, Response, header};
+use http_body_util::{BodyExt, Full};
+use hyper::body::{Frame, Incoming};
+use hyper_util::rt::TokioIo;
+use iroh::endpoint::{Connection, RecvStream, SendStream};
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+
+use crate::{Duplex, remote_id};
+
+/// The largest request or response head this crate reads, in bytes. The spec sets no limit.
+pub const MAX_HEAD_BYTES: usize = 64 * 1024;
+
+/// The body of a request as the host receives it.
+pub type RequestBody = Incoming;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ExchangeError {
+    #[error("the connection is closed: {0}")]
+    Closed(String),
+    #[error("the exchange failed: {0}")]
+    Http(String),
+    #[error("the body is longer than {0} bytes")]
+    TooLarge(usize),
+}
+
+fn http_error(e: impl std::fmt::Display) -> ExchangeError {
+    ExchangeError::Http(e.to_string())
+}
+
+/// The app's side: opens a stream, writes `request` and returns the response once its head has
+/// arrived. `Host` is set to the host's endpoint id. Dropping the returned response before its
+/// body ends closes the stream, which cancels the request (§2.6).
+pub async fn exchange(
+    connection: &Connection,
+    mut request: Request<Bytes>,
+) -> Result<Response<ResponseBody>, ExchangeError> {
+    let (send, recv) = connection
+        .open_bi()
+        .await
+        .map_err(|e| ExchangeError::Closed(e.to_string()))?;
+    let host =
+        HeaderValue::from_str(&remote_id(connection).to_string()).expect("hex is a header value");
+    request.headers_mut().insert(header::HOST, host);
+
+    let io: TokioIo<Duplex> = TokioIo::new(tokio::io::join(recv, send));
+    let (mut sender, driver) = hyper::client::conn::http1::Builder::new()
+        .max_buf_size(MAX_HEAD_BYTES)
+        .handshake(io)
+        .await
+        .map_err(http_error)?;
+    // The driver moves bytes between hyper and the stream. It ends when the exchange ends, and
+    // it is stopped when the response is dropped, which drops both stream halves.
+    let driver = AbortOnDrop(tokio::spawn(async move {
+        let _ = driver.await;
+    }));
+    let response = sender
+        .send_request(request.map(Full::new))
+        .await
+        .map_err(http_error)?;
+    Ok(response.map(|body| ResponseBody {
+        body,
+        _driver: driver,
+    }))
+}
+
+struct AbortOnDrop(JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// A response body, read as it arrives.
+pub struct ResponseBody {
+    body: Incoming,
+    _driver: AbortOnDrop,
+}
+
+impl ResponseBody {
+    /// The next piece of the body; `None` at its end.
+    pub async fn chunk(&mut self) -> Option<Result<Bytes, ExchangeError>> {
+        loop {
+            match self.body.frame().await? {
+                Ok(frame) => {
+                    if let Ok(data) = frame.into_data() {
+                        return Some(Ok(data));
+                    }
+                }
+                Err(e) => return Some(Err(http_error(e))),
+            }
+        }
+    }
+
+    /// The whole body, refused beyond `limit` bytes.
+    pub async fn collect(mut self, limit: usize) -> Result<Bytes, ExchangeError> {
+        let mut all = Vec::new();
+        while let Some(piece) = self.chunk().await {
+            let piece = piece?;
+            if all.len() + piece.len() > limit {
+                return Err(ExchangeError::TooLarge(limit));
+            }
+            all.extend_from_slice(&piece);
+        }
+        Ok(all.into())
+    }
+}
+
+/// A response body the host writes: all at once ([`Body::full`]) or piece by piece
+/// ([`Body::channel`], for server-sent events).
+pub struct Body(Kind);
+
+enum Kind {
+    Full(Option<Bytes>),
+    Channel(mpsc::Receiver<Bytes>),
+}
+
+/// The writing end of a streamed [`Body`].
+pub struct BodySender(mpsc::Sender<Bytes>);
+
+impl BodySender {
+    /// Sends the next piece. `false` means the app is gone (it closed the stream, or the
+    /// connection ended): stop the work for this request (§2.6).
+    pub async fn send(&self, piece: impl Into<Bytes>) -> bool {
+        self.0.send(piece.into()).await.is_ok()
+    }
+
+    /// Resolves when the app is gone.
+    pub async fn closed(&self) {
+        self.0.closed().await;
+    }
+}
+
+impl Body {
+    pub fn full(bytes: impl Into<Bytes>) -> Self {
+        Self(Kind::Full(Some(bytes.into())))
+    }
+
+    pub fn empty() -> Self {
+        Self(Kind::Full(None))
+    }
+
+    /// A body that ends when the sender is dropped. One piece waits at a time, so a slow
+    /// reader slows the sender down.
+    pub fn channel() -> (BodySender, Self) {
+        let (tx, rx) = mpsc::channel(1);
+        (BodySender(tx), Self(Kind::Channel(rx)))
+    }
+}
+
+impl hyper::body::Body for Body {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+        match &mut self.0 {
+            Kind::Full(bytes) => Poll::Ready(
+                bytes
+                    .take()
+                    .filter(|b| !b.is_empty())
+                    .map(|b| Ok(Frame::data(b))),
+            ),
+            Kind::Channel(rx) => rx
+                .poll_recv(cx)
+                .map(|piece| piece.map(|b| Ok(Frame::data(b)))),
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        matches!(&self.0, Kind::Full(None))
+    }
+
+    fn size_hint(&self) -> hyper::body::SizeHint {
+        match &self.0 {
+            Kind::Full(bytes) => {
+                hyper::body::SizeHint::with_exact(bytes.as_ref().map_or(0, |b| b.len() as u64))
+            }
+            Kind::Channel(_) => hyper::body::SizeHint::default(),
+        }
+    }
+}
+
+/// The host's side: reads one request from the stream, calls `handler`, writes its response
+/// and closes the stream. A second request on the same stream is not read (§2.6: one stream,
+/// one exchange).
+pub async fn serve<H, F>(
+    recv: RecvStream,
+    send: SendStream,
+    handler: H,
+) -> Result<(), ExchangeError>
+where
+    H: FnOnce(Request<RequestBody>) -> F,
+    F: Future<Output = Response<Body>>,
+{
+    let io: TokioIo<Duplex> = TokioIo::new(tokio::io::join(recv, send));
+    // A mutex, not a cell, so that the future can run on a multi-threaded runtime.
+    let handler = std::sync::Mutex::new(Some(handler));
+    let service = hyper::service::service_fn(|request| {
+        let handler = handler.lock().ok().and_then(|mut slot| slot.take());
+        async move {
+            let response = match handler {
+                Some(handler) => handler(request).await,
+                // Unreachable with keep-alive off; refuse rather than serve a second request.
+                None => {
+                    let mut refused = Response::new(Body::empty());
+                    *refused.status_mut() = http::StatusCode::BAD_REQUEST;
+                    refused
+                }
+            };
+            Ok::<_, Infallible>(response)
+        }
+    });
+    hyper::server::conn::http1::Builder::new()
+        .keep_alive(false)
+        .max_buf_size(MAX_HEAD_BYTES)
+        .serve_connection(io, service)
+        .await
+        .map_err(http_error)
+}
