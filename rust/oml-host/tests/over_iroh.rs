@@ -61,8 +61,9 @@ async fn start(limits: ServeLimits) -> Running {
     let host = Arc::new(Host::new(config, Saved::default()).unwrap());
     let saved = Arc::new(Mutex::new(Vec::new()));
     let sink = saved.clone();
-    let server = Server::start(host.clone(), endpoint, limits, move |state| {
-        sink.lock().unwrap().push(state);
+    let saving = host.clone();
+    let server = Server::start(host.clone(), endpoint, limits, move || {
+        sink.lock().unwrap().push(saving.saved());
     });
     Running {
         host,

@@ -17,7 +17,7 @@ use oml_transport::{Accepted, Body, Connection, Endpoint, RequestBody};
 use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 
-use crate::host::{Handled, Host, Peer, Reply, Saved};
+use crate::host::{Handled, Host, Peer, Reply};
 use crate::time::unix_now as now;
 
 /// What one server allows at once, and for how long.
@@ -70,7 +70,7 @@ struct Shared {
     host: Arc<Host>,
     limits: ServeLimits,
     open: Mutex<Open>,
-    save: Arc<dyn Fn(Saved) + Send + Sync>,
+    save: Arc<dyn Fn() + Send + Sync>,
     /// Held while a save is handed over.
     saving: Mutex<()>,
 }
@@ -108,14 +108,13 @@ impl Shared {
         true
     }
 
-    /// Hands the state to the program to save, off the async tasks: the program may write a
-    /// file. Saves are handed over one at a time and in order, each with the state as it is
-    /// when its turn comes, so an older state never lands after a newer one.
+    /// Tells the program to save the state, off the async tasks: the program may write a
+    /// file. One call at a time.
     async fn save(self: &Arc<Self>) {
         let shared = self.clone();
         let saving = tokio::task::spawn_blocking(move || {
             let _turn = shared.saving.lock().unwrap_or_else(PoisonError::into_inner);
-            (shared.save)(shared.host.saved());
+            (shared.save)();
         });
         let _ = saving.await;
     }
@@ -319,16 +318,18 @@ fn status_only(status: StatusCode) -> Response<Body> {
 impl Server {
     /// Serves `host` on `endpoint`, which must be a host endpoint (`oml_transport::bind`).
     ///
-    /// `save` is called with the state to write down whenever the server changed it: an app
-    /// ended its grant, or a grant ran out. It is called on a thread where blocking is
-    /// allowed, one call at a time and in order, and the request that caused it is answered
-    /// only when it returns. What the program changes through [`Host`]'s own calls
-    /// (approving, revoking) is the program's to save.
+    /// `save` is called whenever the server changed the state: an app ended its grant, or a
+    /// grant ran out. The program then writes [`Host::saved`] down. It should take the state
+    /// and write it under one lock of its own, shared with its other saves, so that an older
+    /// state never lands after a newer one. The call is made on a thread where blocking is
+    /// allowed, one at a time, and the request that caused it is answered only when it
+    /// returns. What the program changes through [`Host`]'s own calls (approving, revoking)
+    /// is the program's to save. A save that fails is the program's to report.
     pub fn start(
         host: Arc<Host>,
         endpoint: Endpoint,
         limits: ServeLimits,
-        save: impl Fn(Saved) + Send + Sync + 'static,
+        save: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         let shared = Arc::new(Shared {
             host,

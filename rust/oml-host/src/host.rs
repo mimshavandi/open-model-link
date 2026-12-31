@@ -340,8 +340,8 @@ impl Host {
         Saved { grants, ended }
     }
 
-    /// Makes a pairing offer valid for `ttl_secs` (01 §1.2 suggests 10 minutes), reachable at
-    /// `addrs`. `None` when too many offers are open already.
+    /// Makes a pairing offer valid for `ttl_secs`, and for [`MAX_OFFER_SECS`] at most,
+    /// reachable at `addrs`. `None` when too many offers are open already.
     pub fn new_offer(&self, now: u64, ttl_secs: u64, addrs: Vec<SocketAddr>) -> Option<Offer> {
         let mut state = self.state();
         state.sweep(now);

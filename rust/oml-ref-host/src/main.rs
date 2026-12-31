@@ -22,7 +22,8 @@ use std::io::Write;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use oml_host::time::unix_now as now;
@@ -42,6 +43,7 @@ Usage:
         pair              show a new pairing offer
         list              list the paired apps
         revoke <app id>   end an app's grant and close its connections
+        save              write the grants file again, after a save that failed
         quit              stop the host
   oml-ref-host pair --listen <ip:port> [...]
       The same as run, and show a pairing offer at once.
@@ -180,17 +182,19 @@ fn ask(question: &str) {
 /// Asks the person at the terminal about one pairing request (01 §1.4). `None` is a refusal.
 ///
 /// The last question is the check phrase itself: nothing but typing it approves, so an
-/// approval is always for the request whose phrase is on the screen.
+/// approval is always for the request whose phrase is on the screen. The host's own lines
+/// (the label, the app id, the phrase) are printed again right above that question, where
+/// nothing the app declared can push them out of sight.
 async fn decide(view: &PendingView, lines: &mut Receiver<Option<String>>) -> Option<Approval> {
     let mut limits = Limits::default();
     print!("{}", screen::approval(view, &limits));
     let mut capabilities = BTreeMap::new();
-    for capability in &view.capabilities {
+    for capability in screen::shown(view) {
         let Some(id) = capability.declared["id"].as_str() else {
             continue;
         };
         loop {
-            ask(&format!("Approve {:?}? [Y/n]", clean(id)));
+            ask(&format!("Approve {:?}? [Y/n]", screen::short_id(id)));
             match lines.recv().await??.trim() {
                 "" | "y" | "Y" | "yes" => {
                     let models = capability.models.iter().map(|m| m.id.clone()).collect();
@@ -225,6 +229,10 @@ async fn decide(view: &PendingView, lines: &mut Receiver<Option<String>>) -> Opt
             }
         }
     }
+    print!(
+        "{}",
+        screen::before_the_phrase(view, capabilities.len(), &limits)
+    );
     ask("Type the check phrase to approve. Anything else refuses:");
     let typed = lines.recv().await??;
     screen::same_phrase(&typed, &view.phrase).then_some(Approval {
@@ -234,13 +242,66 @@ async fn decide(view: &PendingView, lines: &mut Receiver<Option<String>>) -> Opt
     })
 }
 
+/// [`decide`], for at most `within`. A request nobody answers in time is refused, so it
+/// can't hold the terminal for ever.
+async fn decide_within(
+    view: &PendingView,
+    lines: &mut Receiver<Option<String>>,
+    within: Duration,
+) -> Option<Approval> {
+    match tokio::time::timeout(within, decide(view, lines)).await {
+        Ok(decision) => decision,
+        Err(_) => {
+            println!("\nNo answer in time.");
+            None
+        }
+    }
+}
+
+/// The one writer of the grants file. Every save takes the host's state and writes it under
+/// one lock, so an older state never lands after a newer one.
+struct Store {
+    state: StateFolder,
+    host: Arc<Host>,
+    turn: Mutex<()>,
+    /// The last save failed: the file is older than the host's state.
+    behind: AtomicBool,
+}
+
+impl Store {
+    fn save(&self) -> Result<(), String> {
+        let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        let saved = self.state.save(&self.host.saved());
+        self.behind.store(saved.is_err(), Ordering::Relaxed);
+        saved
+    }
+
+    /// [`Store::save`] from async code: the write and its sync to disk run on a thread
+    /// where blocking is allowed.
+    async fn save_from_async(self: &Arc<Self>) -> Result<(), String> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || store.save())
+            .await
+            .map_err(|e| e.to_string())?
+    }
+}
+
+/// What to tell the person when a change is in the host's memory and not in the file.
+fn not_saved(what_happened: &str, after_restart: &str, problem: &str) -> String {
+    format!(
+        "{what_happened} BUT IT IS NOT SAVED: {}\n\
+         If the host stops now, {after_restart}. Fix the problem, then type: save",
+        clean(problem)
+    )
+}
+
 async fn run(
     listen: &[SocketAddr],
     state: &Path,
     name: &str,
     pair_at_once: bool,
 ) -> Result<(), String> {
-    let state = Arc::new(StateFolder::open(state)?);
+    let state = StateFolder::open(state)?;
     let key = state.key()?;
     // Every expiry is judged by this clock.
     if std::time::SystemTime::now() < std::time::UNIX_EPOCH {
@@ -251,15 +312,26 @@ async fn run(
         .await
         .map_err(|e| e.to_string())?;
     let addrs = endpoint.bound_sockets();
-    let save = {
-        let state = state.clone();
-        move |saved| {
-            if let Err(problem) = state.save(&saved) {
-                eprintln!("oml-ref-host: THE GRANTS COULD NOT BE SAVED: {problem}");
+    let store = Arc::new(Store {
+        state,
+        host: host.clone(),
+        turn: Mutex::default(),
+        behind: AtomicBool::new(false),
+    });
+    // The server's own changes: an app ended its grant, or a grant ran out. Nobody typed
+    // anything, so a failure is said on the error stream at once, and again at the prompt.
+    let on_change = {
+        let store = store.clone();
+        move || {
+            if let Err(problem) = store.save() {
+                eprintln!(
+                    "oml-ref-host: A CHANGE OF THE GRANTS IS NOT SAVED: {}",
+                    clean(&problem)
+                );
             }
         }
     };
-    let server = Server::start(host.clone(), endpoint, ServeLimits::default(), save.clone());
+    let server = Server::start(host.clone(), endpoint, ServeLimits::default(), on_change);
 
     println!("Host id: {}", oml_transport::id_of_key(&key));
     for addr in &addrs {
@@ -290,21 +362,30 @@ async fn run(
                 println!("A pairing request was refused: there is no terminal to ask.");
                 continue;
             }
-            let decision = decide(&view, &mut lines).await;
-            let outcome = match decision {
-                Some(approval) => host
-                    .approve(&view.pending_id, approval, now())
-                    .map(|_| "Approved. The app is paired."),
-                None => host
-                    .refuse(&view.pending_id, now())
-                    .map(|()| "Refused. Nothing was granted."),
+            // The request itself runs out then; no answer is of use after it.
+            let within = Duration::from_secs(view.expires_at.saturating_sub(now()));
+            let Some(approval) = decide_within(&view, &mut lines, within).await else {
+                match host.refuse(&view.pending_id, now()) {
+                    Ok(()) => println!("Refused. Nothing was granted."),
+                    Err(problem) => println!("Nothing was granted: {problem}."),
+                }
+                continue;
             };
-            match outcome {
-                Ok(done) => println!("{done}"),
+            match host.approve(&view.pending_id, approval, now()) {
                 // The text can name what the app declared: clean it like the rest.
-                Err(problem) => println!("Not done: {}.", clean(&problem.to_string())),
+                Err(problem) => println!("Not approved: {}.", clean(&problem.to_string())),
+                Ok(_) => match store.save_from_async().await {
+                    Ok(()) => println!("Approved. The app is paired."),
+                    Err(problem) => println!(
+                        "{}",
+                        not_saved(
+                            "Approved: the app is paired while this host runs.",
+                            "the app is not paired after a restart",
+                            &problem
+                        )
+                    ),
+                },
             }
-            save(host.saved());
             continue;
         }
         let line = tokio::select! {
@@ -323,18 +404,40 @@ async fn run(
             ["revoke", app] => match app.parse::<EndpointId>() {
                 Ok(app) if host.revoke(&app, now()) => {
                     server.close_app(&app);
-                    save(host.saved());
-                    println!("Revoked. The app's connections are closed.");
+                    match store.save_from_async().await {
+                        Ok(()) => println!("Revoked. The app's connections are closed."),
+                        Err(problem) => println!(
+                            "{}",
+                            not_saved(
+                                "Revoked while this host runs: the app's connections are closed.",
+                                "THE APP IS PAIRED AGAIN after a restart",
+                                &problem
+                            )
+                        ),
+                    }
                 }
                 Ok(_) => println!("No paired app has that id."),
                 Err(_) => println!("An app id is 64 hex digits; `list` shows them."),
             },
+            ["save"] => match store.save_from_async().await {
+                Ok(()) => println!("Saved."),
+                Err(problem) => println!("Not saved: {}", clean(&problem)),
+            },
             ["quit"] => break,
-            _ => println!("Commands: pair, list, revoke <app id>, quit"),
+            _ => println!("Commands: pair, list, revoke <app id>, save, quit"),
+        }
+        if store.behind.load(Ordering::Relaxed) {
+            println!("The grants file is behind what this host holds. Type: save");
         }
     }
     host.cancel_offers();
     server.shutdown().await;
+    // A last try, and the truth in the exit status.
+    if store.behind.load(Ordering::Relaxed) {
+        store.save_from_async().await.map_err(|problem| {
+            format!("stopped with changes of the grants not saved: {problem}")
+        })?;
+    }
     Ok(())
 }
 
@@ -427,6 +530,64 @@ mod tests {
                 state: "s".into()
             })
         );
+    }
+
+    fn view() -> PendingView {
+        let host = EndpointId::from_bytes([1; 32]);
+        let app = EndpointId::from_bytes([2; 32]);
+        PendingView {
+            pending_id: "p".into(),
+            app_id: app,
+            phrase: oml_proto::pairing::CheckPhrase::new(&host, &app, &[7; 16]),
+            manifest: serde_json::json!({"app": {"name": "A"}, "purpose": "P"}),
+            capabilities: vec![oml_host::PendingCapability {
+                declared: serde_json::json!({"id": "writer", "type": "chat", "purpose": "W"}),
+                models: vec![],
+                not_understood: vec![],
+            }],
+            expires_at: 1_800_000_000,
+        }
+    }
+
+    #[tokio::test]
+    async fn only_the_typed_phrase_approves_and_silence_or_the_end_of_input_refuses() {
+        let view = view();
+        let answer = |typed: Vec<Option<String>>, keep_open: bool| {
+            let view = view.clone();
+            async move {
+                let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+                for line in typed {
+                    tx.send(line).await.unwrap();
+                }
+                let _open = keep_open.then_some(tx);
+                decide_within(&view, &mut rx, Duration::from_millis(200)).await
+            }
+        };
+        let line = |text: &str| Some(text.to_owned());
+        let phrase = view.phrase.to_string();
+
+        // Capability, two limits, the phrase.
+        let approved = answer(vec![line("y"), line("30"), line(""), line(&phrase)], true)
+            .await
+            .unwrap();
+        assert_eq!(approved.capabilities.keys().collect::<Vec<_>>(), ["writer"]);
+        assert_eq!(approved.limits.requests_per_minute, 30);
+        // Anything else at the last question refuses.
+        assert!(
+            answer(vec![line(""), line(""), line(""), line("yes")], true)
+                .await
+                .is_none()
+        );
+        // Nobody answers: refused when the time is up, at whichever question.
+        assert!(answer(vec![], true).await.is_none());
+        assert!(
+            answer(vec![line("y"), line(""), line("")], true)
+                .await
+                .is_none()
+        );
+        // Input ends, with the marker or without it: refused.
+        assert!(answer(vec![line("y"), None], true).await.is_none());
+        assert!(answer(vec![line("y"), line("")], false).await.is_none());
     }
 
     #[cfg(not(feature = "test-binding"))]

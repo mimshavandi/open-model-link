@@ -5,6 +5,7 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use oml_host::{Model, Saved};
 use zeroize::Zeroizing;
@@ -23,21 +24,31 @@ fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
     options.open(path)
 }
 
+/// What a temporary file's name ends with.
+const TEMPORARY: &str = ".tmp";
+
+/// Counts this program's temporary files, so that no two share a name.
+static WRITES: AtomicU64 = AtomicU64::new(0);
+
 /// Writes a file so that a reader sees the old text or the new, never a part: a private
-/// temporary file beside it, then a rename over it.
+/// temporary file beside it, under a name no other write uses, then a rename over it. A
+/// write that fails leaves the old file as it was and no temporary file behind.
 fn write_atomically(path: &Path, text: &str) -> Result<(), String> {
-    let temporary = path.with_extension("tmp");
-    // Left over from a run that was stopped half-way.
-    match std::fs::remove_file(&temporary) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(at(&temporary, e)),
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    let nth = WRITES.fetch_add(1, Ordering::Relaxed);
+    name.push(format!(".{}.{nth}{TEMPORARY}", std::process::id()));
+    let temporary = path.with_file_name(name);
+    let written = (|| {
+        let mut file = create_private(&temporary).map_err(|e| at(&temporary, e))?;
+        file.write_all(text.as_bytes())
+            .and_then(|()| file.sync_all())
+            .map_err(|e| at(&temporary, e))?;
+        std::fs::rename(&temporary, path).map_err(|e| at(path, e))
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temporary);
     }
-    let mut file = create_private(&temporary).map_err(|e| at(&temporary, e))?;
-    file.write_all(text.as_bytes())
-        .and_then(|()| file.sync_all())
-        .map_err(|e| at(&temporary, e))?;
-    std::fs::rename(&temporary, path).map_err(|e| at(path, e))
+    written
 }
 
 fn key_from_hex(text: &str) -> Option<Zeroizing<[u8; 32]>> {
@@ -113,6 +124,16 @@ impl StateFolder {
                 ));
             }
             Err(std::fs::TryLockError::Error(e)) => return Err(at(&path, e)),
+        }
+        // Temporary files of a run that was stopped half-way. Nobody else writes here: the
+        // lock is held.
+        for entry in std::fs::read_dir(folder).map_err(|e| at(folder, e))? {
+            let entry = entry.map_err(|e| at(folder, e))?;
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with("grants.json.") && name.ends_with(TEMPORARY) {
+                std::fs::remove_file(entry.path()).map_err(|e| at(&entry.path(), e))?;
+            }
         }
         Ok(Self {
             folder: folder.to_owned(),
@@ -192,7 +213,36 @@ mod tests {
         state.save(&saved).unwrap();
         state.save(&saved).unwrap();
         assert_eq!(state.saved().unwrap(), saved);
-        assert!(!folder.join("grants.tmp").exists());
+        let temporaries = |folder: &Path| {
+            std::fs::read_dir(folder)
+                .unwrap()
+                .filter(|e| {
+                    e.as_ref()
+                        .unwrap()
+                        .file_name()
+                        .to_string_lossy()
+                        .ends_with(TEMPORARY)
+                })
+                .count()
+        };
+        assert_eq!(temporaries(&folder), 0);
+
+        // A save that can't finish is an error, leaves what was saved before as it was, and
+        // leaves no temporary file. Here a folder stands where the file should go.
+        std::fs::rename(folder.join("grants.json"), folder.join("kept.json")).unwrap();
+        std::fs::create_dir(folder.join("grants.json")).unwrap();
+        std::fs::write(folder.join("grants.json").join("in-the-way"), "").unwrap();
+        assert!(state.save(&saved).is_err());
+        assert_eq!(temporaries(&folder), 0);
+        std::fs::remove_dir_all(folder.join("grants.json")).unwrap();
+        std::fs::rename(folder.join("kept.json"), folder.join("grants.json")).unwrap();
+
+        // A temporary file left by a run that was stopped is cleared when the folder opens.
+        std::fs::write(folder.join("grants.json.1.0.tmp"), "half").unwrap();
+        drop(state);
+        let state = StateFolder::open(&folder).unwrap();
+        assert_eq!(temporaries(&folder), 0);
+        assert_eq!(state.saved().unwrap(), saved);
         #[cfg(unix)]
         {
             assert_eq!(mode(&folder), 0o700);

@@ -100,8 +100,8 @@ impl Terminal {
     }
 }
 
-fn scratch() -> PathBuf {
-    let folder = std::env::temp_dir().join(format!("oml-ref-host-pairing-{}", std::process::id()));
+fn scratch(test: &str) -> PathBuf {
+    let folder = std::env::temp_dir().join(format!("oml-ref-host-{test}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
@@ -133,7 +133,7 @@ fn offline(state: &Path, command: &[&str]) -> (bool, String) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_app_pairs_with_the_reference_host_and_is_revoked() {
-    let state = scratch();
+    let state = scratch("pairing");
     let mut host = Terminal::start(&state);
     let app_manifest = manifest::parse(MANIFEST.as_bytes(), V01_TYPES).unwrap();
     let client = Client::new(&oml_client::generate_key()).await.unwrap();
@@ -169,7 +169,17 @@ async fn an_app_pairs_with_the_reference_host_and_is_revoked() {
     host.type_line("");
     host.wait_for("Requests at once [2]:").await;
     host.type_line("");
-    host.wait_for("Type the check phrase to approve.").await;
+    // Right above the last question the host says again, in its own lines, who is asking.
+    let above = host.wait_for("Type the check phrase to approve.").await;
+    assert!(
+        above.contains("About to approve 1 of 2 capabilities"),
+        "{above}"
+    );
+    assert!(above.contains(&format!("App id: {app_id}")), "{above}");
+    assert!(
+        above.contains(&format!("Check phrase: {}", pending.phrase)),
+        "{above}"
+    );
     host.type_line("y");
     host.wait_for("Refused. Nothing was granted.").await;
     let state_now = connection
@@ -234,10 +244,30 @@ async fn an_app_pairs_with_the_reference_host_and_is_revoked() {
     host.wait_for(&format!("App id: {app_id}")).await;
     host.wait_for("- writer (chat): small").await;
 
-    // Revoked at the terminal: the app is cut off at once and told to pair again.
+    // Revoked at the terminal while the grants file can't be written (a folder stands in
+    // its place): the host doesn't say "Revoked." as if all were well. It says what is true
+    // and what to do. The app is cut off all the same.
+    let (file, aside) = (state.join("grants.json"), state.join("aside.json"));
+    std::fs::rename(&file, &aside).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    std::fs::write(file.join("in-the-way"), "").unwrap();
     host.type_line(&format!("revoke {app_id}"));
-    host.wait_for("Revoked. The app's connections are closed.")
+    let said = host.wait_for("then type: save").await;
+    assert!(said.contains("BUT IT IS NOT SAVED"), "{said}");
+    assert!(
+        said.contains("THE APP IS PAIRED AGAIN after a restart"),
+        "{said}"
+    );
+    assert!(!said.contains("Revoked. "), "{said}");
+    host.wait_for("The grants file is behind what this host holds.")
         .await;
+    host.type_line("save");
+    host.wait_for("Not saved: ").await;
+    // With the problem fixed, `save` writes it.
+    std::fs::remove_dir_all(&file).unwrap();
+    std::fs::rename(&aside, &file).unwrap();
+    host.type_line("save");
+    host.wait_for("Saved.").await;
     let error = connection
         .call(Method::GET, "/oml/v0/grant", None)
         .await
@@ -257,5 +287,45 @@ async fn an_app_pairs_with_the_reference_host_and_is_revoked() {
     assert!(ok && said.contains("No app is paired."), "{said}");
     let (ok, said) = offline(&state, &["revoke", &app_id]);
     assert!(!ok && said.contains("no paired app"), "{said}");
+    std::fs::remove_dir_all(&state).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_is_refused_when_input_ends_at_the_approval() {
+    let state = scratch("input-ends");
+    let mut host = Terminal::start(&state);
+    let app_manifest = manifest::parse(MANIFEST.as_bytes(), V01_TYPES).unwrap();
+    let client = Client::new(&oml_client::generate_key()).await.unwrap();
+    let offer = host.offer().await;
+    let connection = client.connect_to_offer(&offer, now()).await.unwrap();
+    let pending = connection.pair(&offer, &app_manifest, now()).await.unwrap();
+    host.wait_for("Approve \"writer\"? [Y/n]").await;
+    host.type_line("y");
+    host.wait_for("Approve \"extra\"? [Y/n]").await;
+
+    // The terminal goes away in the middle of the questions.
+    let Terminal {
+        mut child,
+        input,
+        shown,
+        ..
+    } = host;
+    drop(input);
+    let state_now = connection
+        .wait_for_pairing(&pending, Duration::from_millis(20))
+        .await
+        .unwrap();
+    assert!(matches!(state_now, PairingState::Refused), "{state_now:?}");
+    // Nothing was granted or written, and the host goes on running.
+    assert!(!state.join("grants.json").exists());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(child.try_wait().unwrap().is_none());
+    let said = shown.lock().unwrap().clone();
+    assert!(said.contains("Refused. Nothing was granted."), "{said}");
+    assert!(said.contains("Input has ended"), "{said}");
+
+    client.close().await;
+    child.kill().unwrap();
+    child.wait().unwrap();
     std::fs::remove_dir_all(&state).unwrap();
 }
