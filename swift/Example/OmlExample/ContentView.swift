@@ -24,7 +24,7 @@ struct ContentView: View {
                         .disabled(offer.isEmpty)
                 case let .confirm(text, info):
                     Text("Pair with this host?").font(.headline)
-                    LabeledContent("Name (not verified)", value: info.hostName ?? "No name")
+                    LabeledContent("Name (not verified)", value: shortName(info.hostName))
                     LabeledContent("Host id", value: String(info.hostId.prefix(16)) + "…")
                     Text("Go on only if you started pairing on that host yourself.")
                         .foregroundStyle(.secondary)
@@ -59,6 +59,12 @@ struct ContentView: View {
                 }
             }
         }
+    }
+
+    /// The host chose its name: at most 40 characters of it are shown.
+    private func shortName(_ name: String?) -> String {
+        guard let name, !name.isEmpty else { return "No name" }
+        return name.count > 40 ? String(name.prefix(40)) + "…" : name
     }
 
     @ViewBuilder private var chat: some View {

@@ -78,11 +78,18 @@ final class Session: ObservableObject {
         guard savedHost() != nil else { return }
         // The file can be on a device the key never was (a restored backup): the key stays
         // on the device it was made on. Without it the host would not know this app.
-        if (try? keys.load()) ?? nil != nil {
+        do {
+            if try keys.load() != nil {
+                step = .paired
+            } else {
+                try? FileManager.default.removeItem(at: savedAt)
+                problem = "The key for the saved host is not on this device. Pair again."
+            }
+        } catch {
+            // The Keychain could not be asked, which is not the same as no key: the saved
+            // host stays, and sending tries the Keychain again.
             step = .paired
-        } else {
-            try? FileManager.default.removeItem(at: savedAt)
-            problem = "The key for the saved host is not on this device. Pair again."
+            problem = "The key could not be read from the Keychain just now."
         }
     }
 

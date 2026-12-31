@@ -8,12 +8,15 @@ phrase the app shows is the one the host shows.
 
     python3 run-in-simulator.py "platform=iOS Simulator,name=iPhone 17 Pro"
 
-Needs ../build.sh to have run. Uses the Python standard library only.
+Needs ../build.sh to have run. Uses the Python standard library only. The whole run has
+a time limit, and however it ends (done, failed, too slow, stopped with Ctrl-C or
+SIGTERM), the host, the test run and what they started are stopped.
 """
 import http.server
 import json
 import os
 import pathlib
+import signal
 import socket
 import subprocess
 import sys
@@ -23,6 +26,8 @@ import threading
 HERE = pathlib.Path(__file__).resolve().parent
 RUST = HERE.parent.parent / "rust"
 ANSWER = ["Hello", " from", " the", " stub", " model."]
+# For everything after the host is built: a first build of the app, then the tests.
+DEADLINE_SECONDS = 20 * 60
 
 
 class StubModel(http.server.BaseHTTPRequestHandler):
@@ -63,10 +68,21 @@ def free_udp_port():
         return s.getsockname()[1]
 
 
+def stop(process):
+    """Ends a program started in a session of its own, with everything it started."""
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    process.wait()
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
     destination = sys.argv[1]
+    # A plain kill ends the script through its `finally` blocks, like Ctrl-C does.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
 
     subprocess.run(["cargo", "build", "--locked", "-p", "oml-ref-host"], cwd=RUST, check=True)
     meta = json.loads(subprocess.run(
@@ -86,15 +102,28 @@ def main():
             [host_program, "pair", "--listen", f"127.0.0.1:{free_udp_port()}",
              "--state", state, "--name", "Example host",
              "--upstream", f"http://127.0.0.1:{model.server_address[1]}"],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, start_new_session=True)
+        late = threading.Event()
+
+        def too_late():
+            # Ending the host ends every wait below: they all watch it or the tests.
+            late.set()
+            stop(host)
+
+        deadline = threading.Timer(DEADLINE_SECONDS, too_late)
+        deadline.start()
         try:
-            sys.exit(run(host, destination))
+            code = run(host, destination, late)
+            if late.is_set():
+                print(f"stopped: not done after {DEADLINE_SECONDS} seconds", file=sys.stderr)
+                code = 1
+            sys.exit(code)
         finally:
-            host.kill()
-            host.wait()
+            deadline.cancel()
+            stop(host)
 
 
-def run(host, destination):
+def run(host, destination, late):
     # The offer is the line after the host's sentence about copying it.
     offer = None
     for line in host.stdout:
@@ -129,7 +158,7 @@ def run(host, destination):
         ["xcodebuild", "test", "-project", "OmlExample.xcodeproj", "-scheme", "OmlExample",
          "-destination", destination],
         cwd=HERE, env={**os.environ, "TEST_RUNNER_OML_OFFER": offer},
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
 
     def watch_tests():
         for line in tests.stdout:
@@ -143,24 +172,29 @@ def run(host, destination):
         # The person at the host: approve the one capability, keep both limits, and type the
         # phrase only if the app shows the same one. Anything else refuses.
         while not both.wait(timeout=1):
-            if tests.poll() is not None:
+            if tests.poll() is not None or host.poll() is not None:
                 break
         if both.is_set() and phrases["host"] == phrases["app"]:
-            host.stdin.write("\n\n\n" + phrases["host"] + "\n")
+            answer = phrases["host"]
         else:
             print(f"the check phrases differ or one is missing: {phrases}", file=sys.stderr)
-            host.stdin.write("\n\n\nno\n")
-        host.stdin.flush()
+            answer = "no"
+        if host.poll() is None:
+            host.stdin.write("\n\n\n" + answer + "\n")
+            host.stdin.flush()
 
-        code = tests.wait()
+        while tests.poll() is None and not late.is_set():
+            late.wait(timeout=1)
+        if late.is_set():
+            return 1
+        code = tests.returncode
         if code == 0 and not approved.is_set():
             print("the tests passed but the host approved nothing", file=sys.stderr)
             return 1
         return code
     finally:
         # Also when this script is stopped or fails: no test run is left behind.
-        if tests.poll() is None:
-            tests.kill()
+        stop(tests)
 
 
 if __name__ == "__main__":
