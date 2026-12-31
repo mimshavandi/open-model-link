@@ -14,7 +14,7 @@ use http::{Method, Request, StatusCode, header};
 use oml_proto::EndpointId;
 use oml_proto::error::{ApiError, ErrorType};
 use oml_proto::manifest::{MAX_PAIR_BODY_BYTES, Manifest};
-use oml_proto::offer::Offer;
+use oml_proto::offer::{Offer, OfferTimeError};
 use oml_proto::pairing::{CheckPhrase, parse_nonce, proof};
 use oml_transport::{Endpoint, ExchangeError, ResponseBody, Role, TransportError, Waits};
 use serde_json::Value;
@@ -34,6 +34,10 @@ pub enum ClientError {
     /// The offer's expiry has passed.
     #[error("the pairing offer has expired")]
     OfferExpired,
+    /// The offer's expiry is further ahead than a host may set it: the offer is not a real one,
+    /// or a clock is wrong.
+    #[error("{}", OfferTimeError::TooFarAhead)]
+    OfferTooFarAhead,
     /// The offer names a relay; this client works on the same network only.
     #[error("the pairing offer needs a relay, which this client doesn't use")]
     RelayNotSupported,
@@ -59,6 +63,15 @@ pub enum ClientError {
     /// The host's answer doesn't follow the specification.
     #[error("the host's answer doesn't follow the specification: {0}")]
     Protocol(String),
+}
+
+impl From<OfferTimeError> for ClientError {
+    fn from(e: OfferTimeError) -> Self {
+        match e {
+            OfferTimeError::Expired => Self::OfferExpired,
+            OfferTimeError::TooFarAhead => Self::OfferTooFarAhead,
+        }
+    }
 }
 
 impl From<ExchangeError> for ClientError {
@@ -110,6 +123,13 @@ impl Default for Timeouts {
     }
 }
 
+/// The longest `max_wait` this client sends and waits by; a longer one is cut to it. The
+/// specification sets no cap; this one is this implementation's.
+pub const MAX_WAIT: Duration = Duration::from_secs(60 * 60);
+
+/// The longest value a [`Timeouts`] field is taken as; a longer one is cut to it.
+pub const MAX_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// A pending request expires this long after its offer (01 §1.3 step 7).
 const PENDING_AFTER_OFFER_SECS: u64 = 5 * 60;
 
@@ -130,6 +150,11 @@ impl Client {
         secret_key: &[u8; 32],
         timeouts: Timeouts,
     ) -> Result<Self, ClientError> {
+        let timeouts = Timeouts {
+            connect: timeouts.connect.min(MAX_TIMEOUT),
+            response: timeouts.response.min(MAX_TIMEOUT),
+            idle: timeouts.idle.min(MAX_TIMEOUT),
+        };
         Ok(Self {
             endpoint: oml_transport::bind(Role::App, secret_key, &[]).await?,
             timeouts,
@@ -166,9 +191,7 @@ impl Client {
         offer: &Offer,
         now: u64,
     ) -> Result<HostConnection, ClientError> {
-        if offer.is_expired(now) {
-            return Err(ClientError::OfferExpired);
-        }
+        offer.usable_at(now)?;
         if offer.relay.is_some() && offer.addrs.is_empty() {
             return Err(ClientError::RelayNotSupported);
         }
@@ -200,7 +223,8 @@ pub struct Pending {
     /// When the request expires, RFC 3339, as the host wrote it.
     pub expires_at: String,
     /// When this client stops waiting: five minutes after the offer's expiry, by the app's own
-    /// clock (§1.3 step 7). A host can't make an app wait longer than that.
+    /// clock (§1.3 step 7). An offer is refused when its expiry is more than an hour ahead, so
+    /// neither the host nor the offer's text can make an app wait longer than that.
     pub gives_up_at: Instant,
 }
 
@@ -314,7 +338,10 @@ impl HostConnection {
         if serde_json::to_vec(&body).map_or(0, |b| b.len()) > MAX_PAIR_BODY_BYTES {
             return Err(ClientError::PairingRequestTooLarge);
         }
-        let left = (offer.expires_at + PENDING_AFTER_OFFER_SECS).saturating_sub(now);
+        // The offer is text from outside. After this check its expiry is at most an hour
+        // ahead, so the wait below is bounded and the sums can't overflow.
+        offer.usable_at(now)?;
+        let left = offer.expires_at - now + PENDING_AFTER_OFFER_SECS;
         let gives_up_at = Instant::now() + Duration::from_secs(left);
         let reply = self.call(Method::POST, "/oml/v0/pair", Some(&body)).await?;
         let field = |name: &str| {
@@ -387,10 +414,12 @@ impl HostConnection {
     /// this sets `"stream": true`. `max_wait` becomes `OML-Max-Wait`. Queue events are always
     /// asked for.
     ///
-    /// Waiting in the host's queue is not silence: `max_wait` is added to the wait for the
-    /// response head, and to the wait for each piece until the first chunk of the answer.
-    /// Without `max_wait`, a request that stays queued for longer than the idle time with no
-    /// queue event ends as [`ClientError::TimedOut`].
+    /// Waiting in the host's queue is not silence: `max_wait` (at most [`MAX_WAIT`]) is added
+    /// to the wait for the response head and to the first wait for a sign of progress. After
+    /// that, progress must come within the idle time: a chunk of the answer, or queue
+    /// feedback while the request is still queued. Other comment lines don't count. The first
+    /// chunk must arrive within `max_wait` (or [`MAX_WAIT`] without one) plus the idle time,
+    /// whatever else the host sends. Otherwise the stream ends as [`ClientError::TimedOut`].
     pub async fn chat_stream(
         &self,
         body: &Value,
@@ -405,6 +434,7 @@ impl HostConnection {
                 ));
             }
         };
+        let max_wait = max_wait.map(|wait| wait.min(MAX_WAIT));
         let mut headers = vec![("OML-Queue-Events", "1".to_owned())];
         if let Some(wait) = max_wait {
             headers.push(("OML-Max-Wait", wait.as_millis().to_string()));
@@ -429,8 +459,10 @@ impl HostConnection {
         Ok(ChatStream {
             body: response.into_body(),
             parser: sse::Parser::default(),
-            wait: self.timeouts.idle + queued,
             idle: self.timeouts.idle,
+            window: self.timeouts.idle + queued,
+            quiet_until: Instant::now() + self.timeouts.idle + queued,
+            answer_by: Some(Instant::now() + max_wait.unwrap_or(MAX_WAIT) + self.timeouts.idle),
             ready: std::collections::VecDeque::new(),
             done: false,
             started,
@@ -488,9 +520,15 @@ pub enum ChatEvent {
 pub struct ChatStream {
     body: ResponseBody,
     parser: sse::Parser,
-    /// The wait for the next piece: longer until the first chunk of the answer.
-    wait: Duration,
     idle: Duration,
+    /// By when the next sign of progress must arrive, and how long that window was. Progress
+    /// is a chunk of the answer, or queue feedback while the request is still queued. Any
+    /// other comment line is not: a host can't hold a stream open with them.
+    quiet_until: Instant,
+    window: Duration,
+    /// By when the first chunk of the answer must arrive, however much queue feedback comes:
+    /// `max_wait` (or [`MAX_WAIT`]) plus the idle time. `None` once it has arrived.
+    answer_by: Option<Instant>,
     ready: std::collections::VecDeque<ChatEvent>,
     done: bool,
     started: Instant,
@@ -509,11 +547,20 @@ impl ChatStream {
             if self.done {
                 return Ok(None);
             }
-            let Some(piece) = self.body.chunk_within(self.wait).await else {
+            let now = Instant::now();
+            let (deadline, window) = match self.answer_by {
+                Some(by) if by < self.quiet_until => (by, by.duration_since(self.started)),
+                _ => (self.quiet_until, self.window),
+            };
+            let left = deadline.saturating_duration_since(now);
+            if left.is_zero() {
+                return Err(ClientError::TimedOut(window));
+            }
+            let Some(piece) = self.body.chunk_within(left).await else {
                 return Err(ClientError::CutOff);
             };
             let piece = piece.map_err(|e| match e {
-                ExchangeError::TimedOut(wait) => ClientError::TimedOut(wait),
+                ExchangeError::TimedOut(_) => ClientError::TimedOut(window),
                 _ => ClientError::CutOff,
             })?;
             let events = self
@@ -534,7 +581,8 @@ impl ChatStream {
                         if let Some(error) = ApiError::from_json(&json) {
                             return Err(ClientError::Api(error));
                         }
-                        self.wait = self.idle;
+                        self.answer_by = None;
+                        self.progress();
                         self.ready.push_back(ChatEvent::Chunk(json));
                     }
                     sse::Event::Comment(comment) => {
@@ -547,11 +595,23 @@ impl ChatStream {
                         if let Some(ms) = json["estimated_wait_ms"].as_u64() {
                             self.timings.queue_estimate = Some(Duration::from_millis(ms));
                         }
+                        // While queued, feedback keeps the stream alive for another idle
+                        // time. It never shortens the wait the app already accepted.
+                        let extended = Instant::now() + self.idle;
+                        if self.answer_by.is_some() && extended > self.quiet_until {
+                            self.window = self.idle;
+                            self.quiet_until = extended;
+                        }
                         self.ready.push_back(ChatEvent::Queue(json));
                     }
                 }
             }
         }
+    }
+
+    fn progress(&mut self) {
+        self.window = self.idle;
+        self.quiet_until = Instant::now() + self.idle;
     }
 
     /// The timings so far; final once [`ChatStream::next`] has returned `Ok(None)`.
