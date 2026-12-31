@@ -129,6 +129,8 @@ public actor PairedHosts {
     private var stopped: Set<String> = []
     /// Hosts that `forget` is removing: no chat starts with them meanwhile.
     private var forgetting: Set<String> = []
+    /// While `forgetAll` runs: chats are refused, as with `forget` for one host.
+    private var forgettingAll = false
     /// Chats stopped by name before they began here: a stop can overtake its chat. The
     /// oldest goes first when there are too many, so a recent stop is never lost.
     private var stoppedEarlier: [String] = []
@@ -321,23 +323,32 @@ public actor PairedHosts {
     /// that cannot be read (`storage`), which nothing else can mend. Call it only after the
     /// person agreed: no host is told, so each still lists the app until its user revokes it
     /// there. Afterwards the app has no hosts and can pair again. Refused while a pairing
-    /// runs, which could store a key meanwhile; running chats are stopped.
+    /// runs, which could store a key meanwhile; running chats are stopped, and a chat
+    /// started while this runs is `not_paired`.
     public func forgetAll() async throws {
         guard pairing == nil else {
             throw HostError(code: "invalid_input", message: "A pairing is running.")
         }
+        forgettingAll = true
+        defer { forgettingAll = false }
         // Running chats, and chats still connecting, come back stopped.
         for hostId in Array(busy.keys) { stopChat(hostId: hostId) }
         for hostId in Array(open.keys) { await drop(hostId) }
-        // A pairing may have begun while this waited for the connections to close.
-        guard pairing == nil else {
-            throw HostError(code: "invalid_input", message: "A pairing is running.")
+        var failure: Error?
+        do {
+            // A pairing may have begun while this waited for the connections to close.
+            guard pairing == nil else {
+                throw HostError(code: "invalid_input", message: "A pairing is running.")
+            }
+            try KeyStore.deleteAll(service: keychainService)
+            if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
+        } catch {
+            failure = error
         }
-        try KeyStore.deleteAll(service: keychainService)
-        if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
-        // Connections a chat kept while the drops above waited; with the keys gone, nothing
-        // connects any more.
+        // Connections a chat kept while the drops above waited, dropped however this ends.
+        // With the keys gone, nothing connects any more.
         for hostId in Array(open.keys) { await drop(hostId) }
+        if let failure { throw failure }
     }
 
     // MARK: Chat
@@ -352,7 +363,7 @@ public actor PairedHosts {
         onDelta: @Sendable (_ piece: String, _ soFar: String) -> Void,
         onWaiting: @Sendable (_ position: UInt64?, _ estimatedWaitMs: UInt64?) -> Void
     ) async throws -> ChatOutcome {
-        guard !forgetting.contains(hostId) else { throw Self.notPaired }
+        guard !forgettingAll, !forgetting.contains(hostId) else { throw Self.notPaired }
         guard busy[hostId] == nil else {
             throw HostError(code: "invalid_input", message: "A chat with this host is already running.")
         }
