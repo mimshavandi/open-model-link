@@ -697,6 +697,10 @@ impl ChatStream {
 
 /// True for the errors after which the app should stop and tell the user to pair again
 /// (§1.6), rather than retry.
+///
+/// Never true for `ConnectionLost`: a connection that ended by itself says nothing about the
+/// pairing. And `ClosedByHost` counts on a connection made for the request; one kept from
+/// earlier may have been closed since, so connect again once before acting on it.
 pub fn needs_pairing_again(error: &ClientError) -> bool {
     matches!(error, ClientError::ClosedByHost)
         || matches!(error, ClientError::Api(e) if e.kind == ErrorType::GrantRevoked)

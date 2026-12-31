@@ -180,11 +180,12 @@ pub async fn accept(incoming: Incoming, within: Duration) -> Option<Accepted> {
 
 /// True when the connection is over and the other side did not close it: nothing arrived for
 /// too long (a phone that slept, a network that changed), it was reset, or this side closed
-/// it. False while it is open and when the other side closed it.
+/// it, or the other side's QUIC stack gave up on it. False while it is open and when the
+/// other side's program closed it, which is how a host refuses an app (§2.6).
 pub fn lost(connection: &Connection) -> bool {
     !matches!(
         connection.close_reason(),
-        None | Some(ConnectionError::ApplicationClosed(_) | ConnectionError::ConnectionClosed(_))
+        None | Some(ConnectionError::ApplicationClosed(_))
     )
 }
 

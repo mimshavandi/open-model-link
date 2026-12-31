@@ -177,6 +177,10 @@ fn invalid(message: impl Into<String>) -> OmlError {
 
 /// True for the errors after which an app should stop and ask the person to pair again
 /// (spec 01 §1.6), rather than retry.
+///
+/// Never true for `ConnectionLost`: a connection that ended by itself says nothing about the
+/// pairing. And `ClosedByHost` counts on a connection made for the request; one kept from
+/// earlier may have been closed since, so connect again once before acting on it.
 #[uniffi::export]
 #[must_use]
 pub fn needs_pairing_again(error: OmlError) -> bool {

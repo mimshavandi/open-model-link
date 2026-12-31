@@ -208,9 +208,10 @@ final class Session: ObservableObject {
                 // The person pressed Stop: what arrived stays, and the link is still good.
                 return step == .paired
             } catch OmlError.ConnectionLost where mayConnectAgain, OmlError.ClosedByHost where mayConnectAgain {
+                guard step == .paired else { return false }  // forgotten meanwhile
                 mayConnectAgain = false
-                messages = Array(messages.prefix(before.count + 1))
                 await startAfresh()
+                guard step == .paired else { return false }
             } catch let error as OmlError where needsPairingAgain(error: error) {
                 forget()
                 problem = "This app is no longer paired with the host. Pair again."
@@ -218,6 +219,7 @@ final class Session: ObservableObject {
             } catch {
                 guard step == .paired else { return false }
                 await startAfresh()
+                guard step == .paired else { return false }  // forgotten while closing
                 if messages.count == before.count + 2, messages.last?.content.isEmpty == false {
                     // Part of the answer arrived, for example before the app went to the
                     // background: it stays, marked as not complete.
@@ -252,9 +254,15 @@ final class Session: ObservableObject {
                 problem = "This app is not paired with a host any more. Pair again."
                 return false
             }
-            link = try await started(with: key).connect(hostId: host.id, addresses: host.addresses)
+            let new = try await started(with: key).connect(hostId: host.id, addresses: host.addresses)
+            // Forgotten while connecting: the new link is not kept and nothing is sent.
+            guard step == .paired else {
+                await startAfresh()
+                return false
+            }
+            link = new
         }
-        guard let link else { return false }
+        guard step == .paired, let link else { return false }
         let stream = try await link.chat(
             bodyJson: try chatBody(capability: "chat", messages: messages),
             maxWaitMs: nil, maxTotalMs: 600_000)
@@ -280,6 +288,7 @@ final class Session: ObservableObject {
             try forgetAll()
             problem = nil
         } catch {
+            problem = nil
             problem = "The key could not be removed from the Keychain. It is still on this device."
         }
     }
