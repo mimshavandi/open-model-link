@@ -8,9 +8,12 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use oml_client::{Client, PairingState, needs_pairing_again};
+use oml_client::{
+    ChatEvent, Client, ClientError, HostConnection, PairingState, needs_pairing_again,
+};
 use oml_proto::EndpointId;
 use oml_proto::display::clean;
+use oml_proto::error::{ApiError, ErrorType};
 use oml_proto::manifest::{self, V01_TYPES};
 use oml_proto::offer::Offer;
 use serde_json::{Value, json};
@@ -24,8 +27,17 @@ Usage:
       no file is given, and never from the command line. You are asked to confirm the host,
       so standard input must be a terminal. --assume-yes is for scripted tests only: nobody
       is asked, and the offer may come through a pipe.
+  oml models [--state <folder>]
+      List what the grant allows: each capability, its state, and its models.
+  oml chat [--model <id>] [--max-wait <seconds>] [--state <folder>]
+      Chat with a model of the paired host. Type a message and press Enter; an empty line
+      or the end of input stops. --model is a capability id of the manifest or a model id
+      the grant allows; without it, the grant's first chat capability. With --max-wait the
+      host answers at once when its queue would make the request wait longer than that.
   oml get <path> [--state <folder>]
       Send GET <path> to the paired host and print the answer, for example /oml/v0/grant.
+  oml forget [--state <folder>]
+      Drop the paired host and its grant from this computer. The app's key is kept.
 
 The state folder (default: .oml) holds this app's key and the paired host.";
 
@@ -51,6 +63,17 @@ enum Command {
         path: String,
         state: PathBuf,
     },
+    Models {
+        state: PathBuf,
+    },
+    Chat {
+        model: Option<String>,
+        max_wait: Option<Duration>,
+        state: PathBuf,
+    },
+    Forget {
+        state: PathBuf,
+    },
 }
 
 fn parse_args(args: &[String]) -> Result<Command, String> {
@@ -59,6 +82,8 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
     let mut offer_file = None;
     let mut state = PathBuf::from(".oml");
     let mut assume_yes = false;
+    let mut model = None;
+    let mut max_wait = None;
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         let mut value = |what: &str| {
@@ -71,11 +96,29 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
             "--offer-file" => offer_file = Some(value("a file")?),
             "--state" => state = value("a folder")?,
             "--assume-yes" => assume_yes = true,
+            "--model" => model = Some(rest.next().ok_or("--model needs an id")?.clone()),
+            "--max-wait" => {
+                let text = rest.next().ok_or("--max-wait needs a number of seconds")?;
+                let seconds: u64 = text
+                    .parse()
+                    .map_err(|_| format!("{text} is not a number of seconds"))?;
+                max_wait = Some(Duration::from_secs(seconds));
+            }
             other if other.starts_with("--") => return Err(format!("unknown option {other}")),
             other => positional.push(other),
         }
     }
+    let pairing_options = manifest.is_some() || offer_file.is_some() || assume_yes;
+    let chat_options = model.is_some() || max_wait.is_some();
     match positional.as_slice() {
+        ["chat"] if !pairing_options => Ok(Command::Chat {
+            model,
+            max_wait,
+            state,
+        }),
+        _ if chat_options => Err("--model and --max-wait are for chat".into()),
+        ["models"] if !pairing_options => Ok(Command::Models { state }),
+        ["forget"] if !pairing_options => Ok(Command::Forget { state }),
         ["pair"] => Ok(Command::Pair {
             manifest: manifest.ok_or("pair needs --manifest <file>")?,
             offer_file,
@@ -87,13 +130,11 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
                             can read it: use --offer-file, or paste it when asked"
                 .into(),
         ),
-        ["get", path] if manifest.is_none() && offer_file.is_none() && !assume_yes => {
-            Ok(Command::Get {
-                path: (*path).to_owned(),
-                state,
-            })
-        }
-        _ => Err("expected: pair, or get <path>".into()),
+        ["get", path] if !pairing_options => Ok(Command::Get {
+            path: (*path).to_owned(),
+            state,
+        }),
+        _ => Err("expected: pair, models, chat, get <path>, or forget".into()),
     }
 }
 
@@ -353,25 +394,290 @@ async fn pair(
     Ok(())
 }
 
-async fn get(path: &str, state: &Path) -> Result<(), String> {
+/// The paired host, as `oml pair` saved it.
+struct Paired {
+    host_id: EndpointId,
+    addrs: Vec<std::net::SocketAddr>,
+    grant: Value,
+}
+
+fn paired(state: &Path) -> Result<Paired, String> {
     let host_file = state.join("host.json");
     let text = std::fs::read_to_string(&host_file)
         .map_err(|_| "not paired yet: run `oml pair` first".to_owned())?;
     let host: Value = serde_json::from_str(&text).map_err(|e| at(&host_file, e))?;
     let broken = || at(&host_file, "not a saved host");
-    let host_id: EndpointId = host["host_id"]
-        .as_str()
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(broken)?;
-    let addrs: Vec<std::net::SocketAddr> =
-        serde_json::from_value(host["addrs"].clone()).map_err(|_| broken())?;
+    Ok(Paired {
+        host_id: host["host_id"]
+            .as_str()
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(broken)?,
+        addrs: serde_json::from_value(host["addrs"].clone()).map_err(|_| broken())?,
+        grant: host["grant"].clone(),
+    })
+}
 
+async fn connect(client: &Client, host: &Paired) -> Result<HostConnection, String> {
+    client
+        .connect(&host.host_id, &host.addrs)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+const PAIR_AGAIN: &str = "This app is no longer paired with the host. Run `oml pair` again.";
+
+fn seconds(ms: u64) -> String {
+    format!("{} s", ms.div_ceil(1000))
+}
+
+/// What to tell the person about an error of the host (spec 07 §7.1, the app's side), and
+/// whether the chat can go on after it.
+fn explain(error: &ApiError) -> (String, bool) {
+    let detail = |name: &str| error.oml.get(name).filter(|value| !value.is_null());
+    let capability = detail("capability")
+        .and_then(|c| c["id"].as_str())
+        .map(|id| format!(" \"{}\"", clean(id)))
+        .unwrap_or_default();
+    match error.kind {
+        ErrorType::CapabilityMissing => {
+            let mut text = format!(
+                "The host has no model for the capability{capability} yet. Choose one on the \
+                 host, then send the message again."
+            );
+            if let Some(link) = detail("host_link").and_then(Value::as_str) {
+                text.push_str(&format!(" The host's page for it: {}", clean(link)));
+            }
+            (text, true)
+        }
+        ErrorType::OutsideGrant => (
+            format!(
+                "The grant doesn't cover that{}. The app can only use what its manifest asked \
+                 for and the host's user approved; to use more, pair again with a manifest \
+                 that asks for it.",
+                if capability.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (capability{capability})")
+                }
+            ),
+            true,
+        ),
+        ErrorType::ConsentRequired => (
+            "The host needs its user's consent for this first. Answer on the host, then send \
+             the message again."
+                .into(),
+            true,
+        ),
+        ErrorType::GrantRevoked => (PAIR_AGAIN.into(), false),
+        ErrorType::RateLimited => {
+            let limit = detail("limit")
+                .and_then(Value::as_str)
+                .map(|limit| format!(" ({})", clean(limit)))
+                .unwrap_or_default();
+            let again = detail("retry_after_ms")
+                .and_then(Value::as_u64)
+                .map_or("a little later".to_owned(), |ms| {
+                    format!("in {}", seconds(ms))
+                });
+            (
+                format!("This app has reached a limit of its grant{limit}. Try again {again}."),
+                true,
+            )
+        }
+        ErrorType::QueueBusy => {
+            let position = detail("position")
+                .and_then(Value::as_u64)
+                .map(|position| format!(" {position} ahead of this request."))
+                .unwrap_or_default();
+            let wait = detail("estimated_wait_ms").and_then(Value::as_u64).map_or(
+                "The host can't say how long the wait is.".to_owned(),
+                |ms| format!("The wait is about {}.", seconds(ms)),
+            );
+            (
+                format!(
+                    "The host is busy with other work.{position} {wait} Try again later, or \
+                     allow a longer wait with --max-wait."
+                ),
+                true,
+            )
+        }
+        _ => (
+            format!("{}: {}", error.kind.status(), clean(&error.message)),
+            true,
+        ),
+    }
+}
+
+/// Text from a model, safe to print: line breaks stay, anything else that could steer the
+/// terminal goes.
+fn printable(piece: &str) -> String {
+    piece.split('\n').map(clean).collect::<Vec<_>>().join("\n")
+}
+
+/// The capability `oml chat` uses when none is named: the grant's first one for chat.
+fn first_chat_capability(grant: &Value) -> Option<String> {
+    grant["capabilities"]
+        .as_array()?
+        .iter()
+        .find(|c| c["type"] == "chat" || c["type"] == "vision")?["id"]
+        .as_str()
+        .map(str::to_owned)
+}
+
+/// Sends the conversation and prints the answer as it arrives. Returns the answer's text.
+async fn one_answer(
+    connection: &HostConnection,
+    model: &str,
+    messages: &[Value],
+    max_wait: Option<Duration>,
+) -> Result<String, ClientError> {
+    let request = json!({ "model": model, "messages": messages });
+    let mut stream = connection.chat_stream(&request, max_wait).await?;
+    let (mut answer, mut waiting) = (String::new(), None);
+    while let Some(event) = stream.next().await? {
+        match event {
+            ChatEvent::Queue(fields) => {
+                let place = (
+                    fields["position"].as_u64(),
+                    fields["estimated_wait_ms"].as_u64(),
+                );
+                if waiting != Some(place) {
+                    waiting = Some(place);
+                    let position = place.0.map_or(String::new(), |p| format!(", {p} ahead"));
+                    let wait = place
+                        .1
+                        .map_or(String::new(), |ms| format!(", about {}", seconds(ms)));
+                    eprintln!("(waiting for the host{position}{wait})");
+                }
+            }
+            ChatEvent::Chunk(chunk) => {
+                if let Some(piece) = chunk["choices"][0]["delta"]["content"].as_str() {
+                    answer.push_str(piece);
+                    print!("{}", printable(piece));
+                    std::io::stdout().flush().ok();
+                }
+            }
+        }
+    }
+    println!();
+    Ok(answer)
+}
+
+async fn chat(model: Option<&str>, max_wait: Option<Duration>, state: &Path) -> Result<(), String> {
+    let host = paired(state)?;
+    let model = match model {
+        Some(model) => model.to_owned(),
+        None => first_chat_capability(&host.grant)
+            .ok_or("the grant has no capability for chat: name one with --model")?,
+    };
     let key = load_or_create_key(state)?;
     let client = Client::new(&key).await.map_err(|e| e.to_string())?;
-    let connection = client
-        .connect(&host_id, &addrs)
+    eprintln!(
+        "Chatting through \"{}\". An empty line stops.",
+        clean(&model)
+    );
+    let mut messages: Vec<Value> = Vec::new();
+    let result = loop {
+        eprint!("> ");
+        // Read on another thread, so the connection's work goes on while the person types.
+        let line = tokio::task::spawn_blocking(|| {
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line).map(|_| line)
+        })
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())
+        .and_then(|read| read.map_err(|e| e.to_string()));
+        let line = match line {
+            Ok(line) => line,
+            Err(problem) => break Err(problem),
+        };
+        let text = line.trim();
+        if text.is_empty() {
+            break Ok(());
+        }
+        messages.push(json!({ "role": "user", "content": text }));
+        // A connection for each message: the host may have closed an idle one.
+        let answered = match connect(&client, &host).await {
+            Ok(connection) => one_answer(&connection, &model, &messages, max_wait)
+                .await
+                .map_err(|e| match &e {
+                    ClientError::Api(error) => explain(error),
+                    e if needs_pairing_again(e) => (PAIR_AGAIN.to_owned(), false),
+                    e => (e.to_string(), true),
+                }),
+            Err(problem) => Err((problem, true)),
+        };
+        match answered {
+            Ok(answer) => messages.push(json!({ "role": "assistant", "content": answer })),
+            Err((problem, go_on)) => {
+                // The message was not answered, so it is not part of the conversation.
+                messages.pop();
+                if !go_on {
+                    break Err(problem);
+                }
+                eprintln!("{}", clean(&problem));
+            }
+        }
+    };
+    client.close().await;
+    result
+}
+
+async fn models(state: &Path) -> Result<(), String> {
+    let host = paired(state)?;
+    let key = load_or_create_key(state)?;
+    let client = Client::new(&key).await.map_err(|e| e.to_string())?;
+    let connection = connect(&client, &host).await?;
+    let reply = connection
+        .call(http::Method::GET, "/oml/v0/capabilities", None)
+        .await;
+    client.close().await;
+    let reply = reply.map_err(|e| match &e {
+        e if needs_pairing_again(e) => PAIR_AGAIN.to_owned(),
+        e => e.to_string(),
+    })?;
+    let text = |value: &Value| clean(value.as_str().unwrap_or("?"));
+    for capability in reply.json["capabilities"].as_array().into_iter().flatten() {
+        println!(
+            "{} ({}): {}",
+            text(&capability["id"]),
+            text(&capability["type"]),
+            text(&capability["status"])
+        );
+        for model in capability["models"].as_array().into_iter().flatten() {
+            let name = model["name"]
+                .as_str()
+                .map(|name| format!(" \"{}\"", clean(name)));
+            println!(
+                "  {}{}, fit: {}",
+                text(&model["id"]),
+                name.unwrap_or_default(),
+                text(&model["fit"]["rating"])
+            );
+        }
+    }
+    Ok(())
+}
+
+fn forget(state: &Path) -> Result<(), String> {
+    let host_file = state.join("host.json");
+    match std::fs::remove_file(&host_file) {
+        Ok(()) => {
+            println!("Forgotten. The host still lists this app until its user revokes it there.");
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Err("not paired: there is nothing to forget".into())
+        }
+        Err(e) => Err(at(&host_file, e)),
+    }
+}
+
+async fn get(path: &str, state: &Path) -> Result<(), String> {
+    let host = paired(state)?;
+    let key = load_or_create_key(state)?;
+    let client = Client::new(&key).await.map_err(|e| e.to_string())?;
+    let connection = connect(&client, &host).await?;
     let reply = connection
         .call(http::Method::GET, path, None)
         .await
@@ -420,6 +726,13 @@ fn main() -> ExitCode {
                 assume_yes,
             } => pair(manifest, offer_file.as_deref(), state, *assume_yes).await,
             Command::Get { path, state } => get(path, state).await,
+            Command::Models { state } => models(state).await,
+            Command::Chat {
+                model,
+                max_wait,
+                state,
+            } => chat(model.as_deref(), *max_wait, state).await,
+            Command::Forget { state } => forget(state),
         }
     });
     match result {
@@ -453,7 +766,7 @@ mod tests {
     }
 
     #[test]
-    fn the_two_commands_parse() {
+    fn the_commands_parse() {
         assert_eq!(
             parse_args(&args(&["pair", "--manifest", "m.json"])),
             Ok(Command::Pair {
@@ -480,12 +793,103 @@ mod tests {
             })
         );
         assert_eq!(
+            parse_args(&args(&["chat", "--model", "writer", "--max-wait", "5"])),
+            Ok(Command::Chat {
+                model: Some("writer".into()),
+                max_wait: Some(Duration::from_secs(5)),
+                state: ".oml".into(),
+            })
+        );
+        assert_eq!(
+            parse_args(&args(&["models", "--state", "s"])),
+            Ok(Command::Models { state: "s".into() })
+        );
+        assert_eq!(
+            parse_args(&args(&["forget"])),
+            Ok(Command::Forget {
+                state: ".oml".into()
+            })
+        );
+        assert_eq!(
             parse_args(&args(&["--state", "s", "get", "/oml/v0/grant"])),
             Ok(Command::Get {
                 path: "/oml/v0/grant".into(),
                 state: "s".into()
             })
         );
+    }
+
+    #[test]
+    fn the_hosts_errors_are_explained_in_plain_words() {
+        let error = |kind, oml: Value| {
+            let mut error = ApiError::new(kind, "From the host.");
+            for (name, value) in oml.as_object().unwrap() {
+                error = error.with_detail(name, value.clone());
+            }
+            explain(&error)
+        };
+        let (text, go_on) = error(
+            ErrorType::CapabilityMissing,
+            json!({ "capability": { "id": "writer", "type": "chat" } }),
+        );
+        assert!(
+            text.contains("no model for the capability \"writer\"") && go_on,
+            "{text}"
+        );
+        let (text, go_on) = error(ErrorType::OutsideGrant, json!({}));
+        assert!(
+            text.contains("grant doesn't cover that.") && go_on,
+            "{text}"
+        );
+        let (text, go_on) = error(ErrorType::ConsentRequired, json!({}));
+        assert!(text.contains("consent") && go_on, "{text}");
+        let (text, go_on) = error(ErrorType::GrantRevoked, json!({}));
+        assert!(text.contains("oml pair") && !go_on, "{text}");
+        let (text, _) = error(
+            ErrorType::RateLimited,
+            json!({ "limit": "requests_per_minute", "retry_after_ms": 4200 }),
+        );
+        assert!(
+            text.contains("(requests_per_minute). Try again in 5 s."),
+            "{text}"
+        );
+        let (text, _) = error(
+            ErrorType::QueueBusy,
+            json!({ "position": 2, "estimated_wait_ms": null }),
+        );
+        assert!(
+            text.contains("2 ahead") && text.contains("can't say how long"),
+            "{text}"
+        );
+        let (text, _) = error(
+            ErrorType::QueueBusy,
+            json!({ "position": 1, "estimated_wait_ms": 60000 }),
+        );
+        assert!(text.contains("about 60 s"), "{text}");
+        // Text from the host can't steer the terminal.
+        let (text, _) = error(
+            ErrorType::CapabilityMissing,
+            json!({ "capability": { "id": "a\u{1b}[2Jb" }, "host_link": "x\u{7}y" }),
+        );
+        assert!(
+            !text.contains('\u{1b}') && !text.contains('\u{7}'),
+            "{text:?}"
+        );
+    }
+
+    #[test]
+    fn a_models_text_keeps_its_lines_and_loses_control_characters() {
+        assert_eq!(printable("one\ntwo\u{1b}[31m\r\n"), "one\ntwo[31m\n");
+    }
+
+    #[test]
+    fn chat_uses_the_grants_first_chat_capability() {
+        let grant = json!({ "capabilities": [
+            { "id": "search", "type": "embeddings", "models": ["e"] },
+            { "id": "writer", "type": "chat", "models": ["m"] },
+        ]});
+        assert_eq!(first_chat_capability(&grant).as_deref(), Some("writer"));
+        assert_eq!(first_chat_capability(&json!({ "capabilities": [] })), None);
     }
 
     #[test]
@@ -500,6 +904,11 @@ mod tests {
             &["chat", "hi"],
             &["get", "/a", "--state"],
             &["get", "/a", "--assume-yes"],
+            &["get", "/a", "--model", "m"],
+            &["models", "--max-wait", "5"],
+            &["chat", "--max-wait", "soon"],
+            &["chat", "--manifest", "m.json"],
+            &["forget", "--assume-yes"],
             &[],
         ] {
             assert!(parse_args(&args(bad)).is_err(), "{bad:?}");
