@@ -4,6 +4,7 @@ use std::convert::Infallible;
 use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use bytes::Bytes;
 use http::{HeaderValue, Request, Response, header};
@@ -28,6 +29,9 @@ pub enum ExchangeError {
     Closed(String),
     #[error("the exchange failed: {0}")]
     Http(String),
+    /// Nothing arrived for this long: the response head, or the next piece of the body.
+    #[error("the other side sent nothing for {0:?}")]
+    TimedOut(Duration),
     #[error("the body is longer than {0} bytes")]
     TooLarge(usize),
 }
@@ -36,13 +40,50 @@ fn http_error(e: impl std::fmt::Display) -> ExchangeError {
     ExchangeError::Http(e.to_string())
 }
 
+/// An error from the app's side of an exchange: the stream or connection ending early is
+/// [`ExchangeError::Closed`]; anything else is a message that isn't HTTP.
+fn client_error(e: hyper::Error) -> ExchangeError {
+    let io = std::error::Error::source(&e).is_some_and(|s| s.is::<std::io::Error>());
+    if e.is_incomplete_message() || e.is_closed() || e.is_canceled() || io {
+        ExchangeError::Closed(e.to_string())
+    } else {
+        ExchangeError::Http(e.to_string())
+    }
+}
+
+/// How long the app's side of an exchange waits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Waits {
+    /// For the response's status line and headers, from opening the stream.
+    pub head: Duration,
+    /// For each next piece of the body.
+    pub idle: Duration,
+}
+
 /// The app's side: opens a stream, writes `request` and returns the response once its head has
-/// arrived. `Host` is set to the host's endpoint id. Dropping the returned response before its
-/// body ends closes the stream, which cancels the request (§2.6).
+/// arrived. `Host` is set to the host's endpoint id.
+///
+/// Dropping the returned response before its body ends cancels the request (§2.6): both
+/// halves of the stream are dropped, which tells the host to stop sending (QUIC
+/// `STOP_SENDING`, error code 0) and ends the app's own half.
 pub async fn exchange(
     connection: &Connection,
-    mut request: Request<Bytes>,
+    request: Request<Bytes>,
+    waits: Waits,
 ) -> Result<Response<ResponseBody>, ExchangeError> {
+    let head = tokio::time::timeout(waits.head, send(connection, request)).await;
+    let response = head.map_err(|_| ExchangeError::TimedOut(waits.head))??;
+    Ok(response.map(|(body, driver)| ResponseBody {
+        body,
+        idle: waits.idle,
+        _driver: driver,
+    }))
+}
+
+async fn send(
+    connection: &Connection,
+    mut request: Request<Bytes>,
+) -> Result<Response<(Incoming, AbortOnDrop)>, ExchangeError> {
     let (send, recv) = connection
         .open_bi()
         .await
@@ -56,7 +97,7 @@ pub async fn exchange(
         .max_buf_size(MAX_HEAD_BYTES)
         .handshake(io)
         .await
-        .map_err(http_error)?;
+        .map_err(client_error)?;
     // The driver moves bytes between hyper and the stream. It ends when the exchange ends, and
     // it is stopped when the response is dropped, which drops both stream halves.
     let driver = AbortOnDrop(tokio::spawn(async move {
@@ -65,11 +106,9 @@ pub async fn exchange(
     let response = sender
         .send_request(request.map(Full::new))
         .await
-        .map_err(http_error)?;
-    Ok(response.map(|body| ResponseBody {
-        body,
-        _driver: driver,
-    }))
+        .map_err(client_error)?;
+    let (parts, body) = response.into_parts();
+    Ok(Response::from_parts(parts, (body, driver)))
 }
 
 struct AbortOnDrop(JoinHandle<()>);
@@ -83,20 +122,31 @@ impl Drop for AbortOnDrop {
 /// A response body, read as it arrives.
 pub struct ResponseBody {
     body: Incoming,
+    idle: Duration,
     _driver: AbortOnDrop,
 }
 
 impl ResponseBody {
-    /// The next piece of the body; `None` at its end.
+    /// The next piece of the body; `None` at its end. Waits for it as long as the exchange's
+    /// idle time.
     pub async fn chunk(&mut self) -> Option<Result<Bytes, ExchangeError>> {
+        self.chunk_within(self.idle).await
+    }
+
+    /// As [`ResponseBody::chunk`], with another wait for this piece only: for example longer
+    /// while the request is still queued on the host.
+    pub async fn chunk_within(&mut self, wait: Duration) -> Option<Result<Bytes, ExchangeError>> {
         loop {
-            match self.body.frame().await? {
+            let Ok(frame) = tokio::time::timeout(wait, self.body.frame()).await else {
+                return Some(Err(ExchangeError::TimedOut(wait)));
+            };
+            match frame? {
                 Ok(frame) => {
                     if let Ok(data) = frame.into_data() {
                         return Some(Ok(data));
                     }
                 }
-                Err(e) => return Some(Err(http_error(e))),
+                Err(e) => return Some(Err(client_error(e))),
             }
         }
     }

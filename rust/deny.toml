@@ -25,10 +25,9 @@ allow = ["Apache-2.0", "MIT", "MIT-0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "U
 
 # webpki-roots is data: Mozilla's root certificate list, under CDLA-Permissive-2.0. iroh pulls
 # it in (through iroh-relay and its DNS resolver) and has no feature that removes it. Allowed
-# for this one crate only. The maintainer's desktop app has the same kind of exception, for
-# webpki-root-certs.
+# for this one crate at this one version; a new version needs a new look.
 [[licenses.exceptions]]
-crate = "webpki-roots"
+crate = "webpki-roots@1.0.12"
 allow = ["CDLA-Permissive-2.0"]
 
 [bans]
