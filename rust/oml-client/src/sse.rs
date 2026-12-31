@@ -10,11 +10,12 @@ pub enum Event {
     Comment(String),
 }
 
-/// The longest line this parser buffers, in bytes. A host that sends a longer one is refused.
+/// The longest line, and the longest event, this parser buffers, in bytes. A host that sends
+/// a longer one is refused.
 pub const MAX_LINE_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("an event stream line is longer than {MAX_LINE_BYTES} bytes")]
+#[error("an event stream line or event is longer than {MAX_LINE_BYTES} bytes")]
 pub struct LineTooLong;
 
 /// Feeds on bytes as they arrive and gives back whole events.
@@ -39,7 +40,8 @@ impl Parser {
             self.line(&line, &mut events);
         }
         self.buffer.drain(..start);
-        if self.buffer.len() > MAX_LINE_BYTES {
+        let event = self.data.as_ref().map_or(0, String::len);
+        if self.buffer.len() > MAX_LINE_BYTES || event > MAX_LINE_BYTES {
             return Err(LineTooLong);
         }
         Ok(events)
@@ -107,5 +109,14 @@ mod tests {
             parser.push(&vec![b'x'; MAX_LINE_BYTES + 1]),
             Err(LineTooLong)
         );
+    }
+
+    #[test]
+    fn an_endless_event_is_refused() {
+        // Many short data lines and never a blank one.
+        let mut parser = Parser::default();
+        let lines = "data: 0123456789abcdef\n".repeat(1024);
+        let refused = (0..80).any(|_| parser.push(lines.as_bytes()) == Err(LineTooLong));
+        assert!(refused);
     }
 }
