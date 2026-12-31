@@ -1,0 +1,245 @@
+import Foundation
+import OpenModelLink
+
+/// What the example asks a host for: one chat capability.
+let exampleManifest = """
+    {
+      "oml": "0.1",
+      "app": { "name": "Open Model Link example" },
+      "purpose": "Shows pairing and a chat from an iPhone app.",
+      "capabilities": [
+        { "id": "chat", "type": "chat", "purpose": "Answers what you type." }
+      ]
+    }
+    """
+
+/// A chat request for `capability`, without `stream`: the library adds that.
+func chatBody(capability: String, messages: [(role: String, content: String)]) throws -> String {
+    let body: [String: Any] = [
+        "model": capability,
+        "messages": messages.map { ["role": $0.role, "content": $0.content] },
+    ]
+    return String(decoding: try JSONSerialization.data(withJSONObject: body), as: UTF8.self)
+}
+
+/// The paired host, as the app saves it. The key is not here: it is in the Keychain.
+struct SavedHost: Codable, Equatable {
+    var id: String
+    var addresses: [String]
+}
+
+/// An error in words for the screen. The messages are the library's own, or the host's
+/// sentence, which the library has cleaned and cut; the host's details are never shown.
+func words(for error: Error) -> String {
+    guard let error = error as? OmlError else { return "Something went wrong on this device." }
+    switch error {
+    case let .Host(kind, _, message, _, _): return "The host said (\(kind)): \(message)"
+    case let .OfferInvalid(message), let .Unreachable(message), let .InvalidInput(message),
+        let .Protocol(message):
+        return message
+    case .OfferExpired: return "The pairing offer has expired."
+    case .RelayNotSupported: return "The offer needs a relay, which this app doesn't use."
+    case .ClosedByHost: return "The host closed the connection without an answer."
+    case .CutOff: return "The answer was cut off."
+    case .TimedOut: return "The host sent nothing for too long."
+    case .Cancelled: return "Stopped."
+    }
+}
+
+/// One pairing and one conversation. Each step is a state the screen shows.
+@MainActor
+final class Session: ObservableObject {
+    enum Step: Equatable {
+        case start
+        /// The offer was read: the host's name, which nothing has verified yet.
+        case confirm(offer: String, info: OfferInfo)
+        /// The request is on its way to the host.
+        case asking
+        /// The host has it: the person compares this phrase with the one the host shows.
+        case comparing(phrase: String)
+        case paired
+    }
+
+    @Published private(set) var step: Step = .start
+    @Published private(set) var problem: String?
+    @Published private(set) var messages: [(role: String, content: String)] = []
+    @Published private(set) var answering = false
+
+    private let keys = KeyStore(service: "org.openmodellink.example.oml", account: "host")
+    private let savedAt = FileManager.default
+        .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("host.json")
+    private var client: OmlClient?
+    private var pairing: Pairing?
+    private var link: HostLink?
+    private var answer: ChatAnswer?
+
+    init() {
+        guard savedHost() != nil else { return }
+        // The file can be on a device the key never was (a restored backup): the key stays
+        // on the device it was made on. Without it the host would not know this app.
+        do {
+            if try keys.load() != nil {
+                step = .paired
+            } else {
+                try? FileManager.default.removeItem(at: savedAt)
+                problem = "The key for the saved host is not on this device. Pair again."
+            }
+        } catch {
+            // The Keychain could not be asked, which is not the same as no key: the saved
+            // host stays, and sending tries the Keychain again.
+            step = .paired
+            problem = "The key could not be read from the Keychain just now."
+        }
+    }
+
+    private func savedHost() -> SavedHost? {
+        (try? Data(contentsOf: savedAt)).flatMap { try? JSONDecoder().decode(SavedHost.self, from: $0) }
+    }
+
+    private func started(with key: Data) async throws -> OmlClient {
+        if let client { return client }
+        let new = try await OmlClient.start(secretKey: key)
+        client = new
+        return new
+    }
+
+    /// Reads a scanned or pasted offer. Nothing is sent yet.
+    func read(offer text: String) {
+        problem = nil
+        do {
+            step = .confirm(offer: text, info: try parseOffer(text: text))
+        } catch {
+            problem = "That is not a pairing offer. \(words(for: error))"
+        }
+    }
+
+    func backToStart() {
+        guard case .confirm = step else { return }
+        step = .start
+    }
+
+    /// The person chose to go on with the host of the offer.
+    func pair(offer text: String) async {
+        guard case .confirm = step else { return }
+        problem = nil
+        step = .asking
+        do {
+            // A new key for a new host, made only here.
+            let pairing = try await started(with: try keys.loadOrCreate())
+                .pair(offerText: text, manifestJson: exampleManifest)
+            self.pairing = pairing
+            step = .comparing(phrase: pairing.phrase())
+            let outcome = try await pairing.wait()
+            guard self.pairing === pairing else { return }  // given up meanwhile
+            self.pairing = nil
+            switch outcome {
+            case .approved:
+                link = pairing.link()
+                step = .paired
+                do {
+                    let host = SavedHost(id: pairing.hostId(), addresses: pairing.addresses())
+                    try FileManager.default.createDirectory(
+                        at: savedAt.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try JSONEncoder().encode(host).write(
+                        to: savedAt, options: [.atomic, .completeFileProtection])
+                } catch {
+                    problem = "Paired, but the host could not be saved on this device. "
+                        + "It works until the app closes; then pair again."
+                }
+            case .refused:
+                step = .start
+                problem = "The host refused."
+            case .expired:
+                step = .start
+                problem = "Nobody answered on the host in time."
+            }
+        } catch {
+            guard step == .asking || pairing != nil else { return }
+            pairing = nil
+            step = .start
+            problem = "Pairing failed. \(words(for: error))"
+        }
+    }
+
+    /// The person gave up while the host was asked: the host is told, so its request ends.
+    func giveUpPairing() async {
+        guard let pairing else { return }
+        self.pairing = nil
+        step = .start
+        try? await pairing.abandon()
+    }
+
+    /// Sends what the person typed and shows the answer as it arrives. False when nothing
+    /// was answered: the conversation is then as it was before.
+    func send(_ text: String) async -> Bool {
+        guard step == .paired, !answering else { return false }
+        problem = nil
+        let before = messages
+        messages.append(("user", text))
+        answering = true
+        defer {
+            answering = false
+            answer = nil
+        }
+        do {
+            if link == nil {
+                guard let host = savedHost(), let key = try keys.load() else {
+                    try forgetAll()
+                    problem = "This app is not paired with a host any more. Pair again."
+                    return false
+                }
+                link = try await started(with: key).connect(hostId: host.id, addresses: host.addresses)
+            }
+            guard let link else { return false }
+            let stream = try await link.chat(
+                bodyJson: try chatBody(capability: "chat", messages: messages),
+                maxWaitMs: nil, maxTotalMs: 600_000)
+            answer = stream
+            messages.append(("assistant", ""))
+            while let event = try await stream.next() {
+                guard step == .paired, !messages.isEmpty else { return false }  // forgotten meanwhile
+                if case let .chunk(piece, _) = event, let piece {
+                    messages[messages.count - 1].content += piece
+                }
+            }
+            return true
+        } catch OmlError.Cancelled {
+            // The person pressed Stop: what arrived stays, and the link is still good.
+            return step == .paired
+        } catch let error as OmlError where needsPairingAgain(error: error) {
+            forget()
+            problem = "This app is no longer paired with the host. Pair again."
+        } catch {
+            guard step == .paired else { return false }
+            link = nil
+            messages = before
+            problem = "No answer. \(words(for: error))"
+        }
+        return false
+    }
+
+    func stopAnswer() {
+        answer?.cancel()
+    }
+
+    /// Drops the host and the key from this device. The host still lists the app until its
+    /// user revokes it there.
+    func forget() {
+        do {
+            try forgetAll()
+            problem = nil
+        } catch {
+            problem = "The key could not be removed from the Keychain. It is still on this device."
+        }
+    }
+
+    private func forgetAll() throws {
+        answer?.cancel()
+        let old = client
+        Task { await old?.close() }
+        (client, pairing, link, messages, step) = (nil, nil, nil, [], .start)
+        try? FileManager.default.removeItem(at: savedAt)
+        try keys.delete()
+    }
+}

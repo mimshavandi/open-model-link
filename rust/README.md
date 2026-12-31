@@ -77,7 +77,7 @@ What an app must do itself:
 - **Treat text from the host as text from outside.** Error messages are cleaned and cut before they reach the app; an answer's text and an error's details are passed on as the host sent them.
 - **Stop on a lost grant.** When `needsPairingAgain` says yes for an error, don't retry: ask the person to pair again.
 
-For a Swift app there is a package: [`swift/`](../swift/README.md) builds this crate for iOS devices, the iOS Simulator and macOS and wraps it with the generated interface. What this is not yet: an Android library or a module for React Native. The crate builds as a dynamic library (`cdylib`) for Android; packaging that is later work.
+For a Swift app there is a package: [`swift/`](../swift/README.md) builds this crate for iOS devices, the iOS Simulator and macOS, wraps it with the generated interface, adds a store for the key in the Keychain, and has an example iPhone app. What this is not yet: an Android library or a module for React Native. The crate builds as a dynamic library (`cdylib`) for Android; packaging that is later work.
 
 **Licence of the bindings.** `oml-client-ffi` uses [UniFFI](https://github.com/mozilla/uniffi-rs) (MPL-2.0) unchanged. The generated Swift and Kotlin files contain UniFFI's template code, so treat them as Apache-2.0 AND MPL-2.0. They are not kept in this repository. Don't edit them by hand: generate them again, and note that UniFFI 0.32.2 wrote them. An app that ships the library or the bindings lists UniFFI (MPL-2.0) and where its source is in its third-party notices.
 

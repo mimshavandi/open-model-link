@@ -134,6 +134,11 @@ jobs:
             -destination 'generic/platform=iOS Simulator' ARCHS=arm64 CODE_SIGNING_ALLOWED=NO
           xcodebuild build-for-testing -scheme OpenModelLink \
             -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO
+      - name: The example app and its tests build
+        working-directory: swift/Example
+        run: |
+          xcodebuild build-for-testing -project OmlExample.xcodeproj -scheme OmlExample \
+            -destination 'generic/platform=iOS Simulator' ARCHS=arm64 CODE_SIGNING_ALLOWED=NO
 
   # The example client reads the offer through a branch that exists only on Windows. This
   # builds it there and runs the program with piped input.

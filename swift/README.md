@@ -1,6 +1,6 @@
 # Open Model Link for Swift
 
-A Swift package for an iOS or macOS app that uses a model on another device through Open Model Link. It is the Rust client [`oml-client-ffi`](../rust/oml-client-ffi/) with its generated Swift interface, built for iOS devices, the iOS Simulator and macOS.
+A Swift package for an iOS or macOS app that uses a model on another device through Open Model Link. It is the Rust client [`oml-client-ffi`](../rust/oml-client-ffi/) with its generated Swift interface, built for iOS devices, the iOS Simulator and macOS, and a small `KeyStore` that keeps the app's key in the Keychain. [`Example/`](Example/) is an iPhone app that pairs with a host and chats.
 
 This is a draft, like the standard. Nothing is published: you build the package from this repository.
 
@@ -31,13 +31,27 @@ Build again after you update the repository: the library and the Swift file must
 ```swift
 import OpenModelLink
 
-let key = generateKey()   // 32 bytes: store them, see below
-let client = try await OmlClient.start(secretKey: key)
+// One key for each host, kept on this device.
+let keys = KeyStore(service: "com.example.app.oml", account: "my-host")
+let client = try await OmlClient.start(secretKey: try keys.loadOrCreate())
 ```
 
-Pairing, calls and a streamed chat are shown in [`Use.swift`](../rust/oml-client-ffi/examples/Use.swift). What an app must do itself is listed in [Bindings for Swift and Kotlin](../rust/README.md#bindings-for-swift-and-kotlin): keep the key, confirm the host's name, show the check phrase, stop on a lost grant.
+Pairing and a streamed chat are shown in the example app's [`Session.swift`](Example/OmlExample/Session.swift). What an app must do itself is listed in [Bindings for Swift and Kotlin](../rust/README.md#bindings-for-swift-and-kotlin): confirm the host's name, show the check phrase, save the host's id and addresses, stop on a lost grant.
 
-**The key is yours to keep.** The package stores nothing. Keep the key in a Keychain item that is for this device only and not synchronised. Code for that is not in the package yet: it can only be tested inside an app, and comes with the example app.
+### The key
+
+`KeyStore` stores the 32-byte key as a Keychain item that:
+
+- stays on this device: it is not synchronised, and a backup restored on another device does not contain it;
+- can be read only while the device is unlocked. An app that must reach its host while the device is locked needs a different rule and its own storage code.
+
+It uses the data protection Keychain. Every iOS app has it. A macOS app has it only with a Keychain access group in its entitlements; without one every call throws, and nothing is written to the login keychain instead.
+
+## The example app
+
+[`Example/OmlExample.xcodeproj`](Example/) is a small iPhone app: paste the offer a host shows, confirm the host's name (labelled as not verified), compare the check phrase, then chat with a streamed answer. "Forget host" drops the host and the key from the device, and says so if the key could not be removed. It saves the host's id and addresses in a file and the key in the Keychain. Run `./build.sh` before you open it.
+
+To try it against the [reference host](../rust/README.md#the-reference-host) on the same Mac, start the host with `--listen 127.0.0.1:<port>` and a model server, and run the app in the Simulator, which shares the Mac's network.
 
 ## Test
 
@@ -45,9 +59,12 @@ Pairing, calls and a streamed chat are shown in [`Use.swift`](../rust/oml-client
 swift test                         # on the Mac
 xcodebuild test -scheme OpenModelLink \
     -destination 'platform=iOS Simulator,name=iPhone 17 Pro'
+python3 Example/run-in-simulator.py 'platform=iOS Simulator,name=iPhone 17 Pro'
 ```
 
-The tests check that the library links and runs under Swift on each platform: a key is made, a bad offer and a bad key are refused, a client starts and closes. They don't need a host. Nothing here pairs with a host or streams a chat yet: that is tested in Rust, and a run in the Simulator against the reference host is later work.
+The first two check that the library links and runs under Swift: a key is made, a bad offer and a bad key are refused, a client starts and closes, and the key store refuses a key of the wrong length. They need no host.
+
+The third runs the example app's tests in the Simulator. Those test the key store against a real Keychain, which only a test inside an app can use, and then pair with a reference host on the Mac and stream a chat answer. The script plays the parts the test can't: a model server that streams a fixed answer, the reference host on `127.0.0.1` with a state folder that is deleted afterwards, and the person at the host, who types the check phrase only if the app shows the same one. CI builds the example app and its tests but does not run them in a simulator.
 
 ## Licence
 
