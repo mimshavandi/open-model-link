@@ -2,7 +2,7 @@
 //! streamed answer, a cancelled request, and the ids each side sees.
 
 use std::net::SocketAddr;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use http::{Request, Response, StatusCode};
@@ -296,6 +296,69 @@ async fn a_side_that_goes_quiet_or_away_is_an_error_not_a_wait() {
 
     app.close().await;
     host.close().await;
+}
+
+/// A host on a runtime of its own, and a way to end that runtime abruptly: the host's
+/// program is gone at once and says nothing, as when it is killed or its computer sleeps.
+fn start_host_to_kill() -> (Vec<SocketAddr>, EndpointId, std::sync::mpsc::Sender<()>) {
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let (kill_tx, kill_rx) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (gone, _rx) = mpsc::channel(1);
+        let (host, addrs) = runtime.block_on(start_host(gone));
+        ready_tx.send((addrs, id_of(&host))).unwrap();
+        let _ = kill_rx.recv();
+        // Drops every task and socket without sending anything.
+        std::mem::forget(host);
+        runtime.shutdown_background();
+    });
+    let (addrs, id) = ready_rx.recv().unwrap();
+    (addrs, id, kill_tx)
+}
+
+/// A request on a kept connection whose host went silent ends within seconds, with the
+/// connection lost, so the app can connect anew instead of waiting for QUIC's idle timeout
+/// (55 s here before this was added).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_to_a_host_that_went_silent_ends_in_seconds_and_the_connection_is_lost() {
+    let (addrs, host, kill) = start_host_to_kill();
+    let app = bind(Role::App, &APP_KEY, &loopback()).await.unwrap();
+    let connection = connect(&app, &host, &addrs, T).await.unwrap();
+    let echo = || {
+        Request::post("/echo")
+            .body(Bytes::from_static(b"hi"))
+            .unwrap()
+    };
+    let ok = exchange(&connection, echo(), W).await.unwrap();
+    assert_eq!(ok.status(), StatusCode::OK);
+    drop(ok);
+
+    kill.send(()).unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let started = Instant::now();
+    // Waits far longer than the probe, so that only the probe ends it.
+    let long = Waits {
+        head: Duration::from_secs(60),
+        idle: Duration::from_secs(60),
+    };
+    let after = exchange(&connection, echo(), long).await;
+    let waited = started.elapsed();
+    assert!(
+        matches!(after, Err(ExchangeError::Closed(_))),
+        "{:?}",
+        after.err()
+    );
+    assert!(oml_transport::lost(&connection));
+    assert!(
+        waited >= oml_transport::PROBE && waited <= oml_transport::PROBE + Duration::from_secs(1),
+        "lost after {waited:?}"
+    );
+
+    app.close().await;
 }
 
 #[tokio::test]

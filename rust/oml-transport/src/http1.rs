@@ -66,18 +66,51 @@ pub struct Waits {
 /// Dropping the returned response before its body ends cancels the request (§2.6): both
 /// halves of the stream are dropped, which tells the host to stop sending (QUIC
 /// `STOP_SENDING`, error code 0) and ends the app's own half.
+///
+/// QUIC acknowledges what arrives at once, whatever the host's program is doing. So when
+/// nothing at all comes back on the connection within [`PROBE`] of sending, the other side
+/// is gone (a host that restarted or a computer that slept, under a kept connection): the
+/// connection is closed here and the exchange ends [`ExchangeError::Closed`], with
+/// [`crate::lost`] true, instead of waiting for QUIC's idle timeout.
 pub async fn exchange(
     connection: &Connection,
     request: Request<Bytes>,
     waits: Waits,
 ) -> Result<Response<ResponseBody>, ExchangeError> {
-    let head = tokio::time::timeout(waits.head, send(connection, request)).await;
+    let heard = connection.stats().udp_rx.datagrams;
+    let sent = async {
+        tokio::select! {
+            response = send(connection, request) => response,
+            () = silent(connection, heard) => {
+                crate::close(connection);
+                Err(ExchangeError::Closed(format!("nothing came back within {PROBE:?}")))
+            }
+        }
+    };
+    let head = tokio::time::timeout(waits.head, sent).await;
     let response = head.map_err(|_| ExchangeError::TimedOut(waits.head))??;
     Ok(response.map(|(body, driver)| ResponseBody {
         body,
         idle: waits.idle,
         _driver: driver,
     }))
+}
+
+/// How long the app waits for anything at all to come back on a connection after sending.
+pub const PROBE: Duration = Duration::from_secs(3);
+
+/// Ends after [`PROBE`] if the connection received nothing since it had received `heard`
+/// datagrams; never ends once something arrived.
+async fn silent(connection: &Connection, heard: u64) {
+    let step = Duration::from_millis(100);
+    let mut waited = Duration::ZERO;
+    while waited < PROBE {
+        tokio::time::sleep(step).await;
+        waited += step;
+        if connection.stats().udp_rx.datagrams > heard {
+            return std::future::pending().await;
+        }
+    }
 }
 
 async fn send(
