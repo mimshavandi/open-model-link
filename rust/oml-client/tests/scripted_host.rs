@@ -486,6 +486,27 @@ async fn silence_ends_a_call_but_waiting_in_the_queue_is_not_silence() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_connection_this_side_lost_is_not_the_host_hanging_up() {
+    let (host, script) = start_host().await;
+    let client = Client::new(&APP_KEY).await.unwrap();
+    let connection = client
+        .connect(&script.host_id, &script.offer.addrs)
+        .await
+        .unwrap();
+
+    // The app's endpoint goes away under the connection, as when the app closes its client.
+    client.close().await;
+    let lost = connection
+        .call(Method::GET, "/oml/v0/grant", None)
+        .await
+        .unwrap_err();
+    assert!(matches!(lost, ClientError::ConnectionLost), "{lost:?}");
+    assert!(!needs_pairing_again(&lost));
+
+    host.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_offer_from_outside_cannot_set_how_long_the_app_waits() {
     let (host, script) = start_host().await;
     let client = Client::new(&APP_KEY).await.unwrap();

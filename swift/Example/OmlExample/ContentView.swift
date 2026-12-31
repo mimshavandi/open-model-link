@@ -11,6 +11,9 @@ struct ContentView: View {
                 // Above the rest, where the keyboard can't cover it.
                 if let problem = session.problem {
                     Text(problem).foregroundStyle(.red)
+                    if session.unreachable, let settings = URL(string: UIApplication.openSettingsURLString) {
+                        Button("Open Settings") { UIApplication.shared.open(settings) }
+                    }
                 }
                 switch session.step {
                 case .start:

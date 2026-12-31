@@ -34,12 +34,18 @@ func words(for error: Error) -> String {
     guard let error = error as? OmlError else { return "Something went wrong on this device." }
     switch error {
     case let .Host(kind, _, message, _, _): return "The host said (\(kind)): \(message)"
-    case let .OfferInvalid(message), let .Unreachable(message), let .InvalidInput(message),
-        let .Protocol(message):
+    case let .OfferInvalid(message), let .InvalidInput(message), let .Protocol(message):
         return message
+    case .Unreachable:
+        // A refused local-network permission gives no error of its own: the host just can't
+        // be reached. So the screen names both causes.
+        return "The host can't be reached. Check that this iPhone and the host are on the same"
+            + " network, and that this app may use the local network (Settings > Privacy &"
+            + " Security > Local Network)."
     case .OfferExpired: return "The pairing offer has expired."
     case .RelayNotSupported: return "The offer needs a relay, which this app doesn't use."
     case .ClosedByHost: return "The host closed the connection without an answer."
+    case .ConnectionLost: return "The connection to the host was lost."
     case .CutOff: return "The answer was cut off."
     case .TimedOut: return "The host sent nothing for too long."
     case .Cancelled: return "Stopped."
@@ -61,7 +67,11 @@ final class Session: ObservableObject {
     }
 
     @Published private(set) var step: Step = .start
-    @Published private(set) var problem: String?
+    @Published private(set) var problem: String? {
+        didSet { if problem == nil { unreachable = false } }
+    }
+    /// The last problem was a host that can't be reached: the screen then offers Settings.
+    @Published private(set) var unreachable = false
     @Published private(set) var messages: [(role: String, content: String)] = []
     @Published private(set) var answering = false
 
@@ -159,6 +169,7 @@ final class Session: ObservableObject {
             pairing = nil
             step = .start
             problem = "Pairing failed. \(words(for: error))"
+            noteIfUnreachable(error)
         }
     }
 
@@ -168,6 +179,10 @@ final class Session: ObservableObject {
         self.pairing = nil
         step = .start
         try? await pairing.abandon()
+    }
+
+    private func noteIfUnreachable(_ error: Error) {
+        if case OmlError.Unreachable = error { unreachable = true }
     }
 
     /// Sends what the person typed and shows the answer as it arrives. False when nothing
@@ -182,41 +197,84 @@ final class Session: ObservableObject {
             answering = false
             answer = nil
         }
-        do {
-            if link == nil {
-                guard let host = savedHost(), let key = try keys.load() else {
-                    try forgetAll()
-                    problem = "This app is not paired with a host any more. Pair again."
-                    return false
+        // A link kept from an earlier message may have ended since: the app was in the
+        // background, or the host was restarted. Then one new connection is made, and only
+        // what happens on that one says whether the app is still paired.
+        var mayConnectAgain = link != nil
+        while true {
+            do {
+                return try await ask()
+            } catch OmlError.Cancelled {
+                // The person pressed Stop: what arrived stays, and the link is still good.
+                return step == .paired
+            } catch OmlError.ConnectionLost where mayConnectAgain, OmlError.ClosedByHost where mayConnectAgain {
+                guard step == .paired else { return false }  // forgotten meanwhile
+                mayConnectAgain = false
+                await startAfresh()
+                guard step == .paired else { return false }
+            } catch let error as OmlError where needsPairingAgain(error: error) {
+                forget()
+                problem = "This app is no longer paired with the host. Pair again."
+                return false
+            } catch {
+                guard step == .paired else { return false }
+                await startAfresh()
+                guard step == .paired else { return false }  // forgotten while closing
+                if messages.count == before.count + 2, messages.last?.content.isEmpty == false {
+                    // Part of the answer arrived, for example before the app went to the
+                    // background: it stays, marked as not complete.
+                    if case OmlError.CutOff = error {
+                        problem = "The answer is not complete: the connection ended."
+                    } else {
+                        problem = "The answer is not complete. \(words(for: error))"
+                    }
+                    return true
                 }
-                link = try await started(with: key).connect(hostId: host.id, addresses: host.addresses)
+                messages = before
+                problem = "No answer. \(words(for: error))"
+                noteIfUnreachable(error)
+                return false
             }
-            guard let link else { return false }
-            let stream = try await link.chat(
-                bodyJson: try chatBody(capability: "chat", messages: messages),
-                maxWaitMs: nil, maxTotalMs: 600_000)
-            answer = stream
-            messages.append(("assistant", ""))
-            while let event = try await stream.next() {
-                guard step == .paired, !messages.isEmpty else { return false }  // forgotten meanwhile
-                if case let .chunk(piece, _) = event, let piece {
-                    messages[messages.count - 1].content += piece
-                }
-            }
-            return true
-        } catch OmlError.Cancelled {
-            // The person pressed Stop: what arrived stays, and the link is still good.
-            return step == .paired
-        } catch let error as OmlError where needsPairingAgain(error: error) {
-            forget()
-            problem = "This app is no longer paired with the host. Pair again."
-        } catch {
-            guard step == .paired else { return false }
-            link = nil
-            messages = before
-            problem = "No answer. \(words(for: error))"
         }
-        return false
+    }
+
+    /// Drops the link and the client under it, so that the next message starts with new
+    /// ones. iOS can take a suspended app's sockets away, and a client keeps its own.
+    private func startAfresh() async {
+        let old = client
+        (client, link) = (nil, nil)
+        await old?.close()
+    }
+
+    /// One try: connects if there is no link, asks, and reads the answer to its end.
+    private func ask() async throws -> Bool {
+        if link == nil {
+            guard let host = savedHost(), let key = try keys.load() else {
+                try forgetAll()
+                problem = "This app is not paired with a host any more. Pair again."
+                return false
+            }
+            let new = try await started(with: key).connect(hostId: host.id, addresses: host.addresses)
+            // Forgotten while connecting: the new link is not kept and nothing is sent.
+            guard step == .paired else {
+                await startAfresh()
+                return false
+            }
+            link = new
+        }
+        guard step == .paired, let link else { return false }
+        let stream = try await link.chat(
+            bodyJson: try chatBody(capability: "chat", messages: messages),
+            maxWaitMs: nil, maxTotalMs: 600_000)
+        answer = stream
+        messages.append(("assistant", ""))
+        while let event = try await stream.next() {
+            guard step == .paired, !messages.isEmpty else { return false }  // forgotten meanwhile
+            if case let .chunk(piece, _) = event, let piece {
+                messages[messages.count - 1].content += piece
+            }
+        }
+        return true
     }
 
     func stopAnswer() {
@@ -230,6 +288,7 @@ final class Session: ObservableObject {
             try forgetAll()
             problem = nil
         } catch {
+            problem = nil
             problem = "The key could not be removed from the Keychain. It is still on this device."
         }
     }

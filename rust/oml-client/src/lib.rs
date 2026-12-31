@@ -48,6 +48,11 @@ pub enum ClientError {
     /// app (§1.6); don't retry without end.
     #[error("the host closed the connection without an answer")]
     ClosedByHost,
+    /// The connection ended and the host did not close it: nothing arrived for too long (the
+    /// device slept, the network changed), or this side closed it. Connect again; the pairing
+    /// is not in question.
+    #[error("the connection to the host was lost")]
+    ConnectionLost,
     /// A streamed answer ended before `data: [DONE]`.
     #[error("the answer was cut off")]
     CutOff,
@@ -348,7 +353,15 @@ impl HostConnection {
             head,
             idle: self.timeouts.idle,
         };
-        let response = oml_transport::exchange(&self.connection, request, waits).await?;
+        let response = oml_transport::exchange(&self.connection, request, waits)
+            .await
+            .map_err(|e| match e {
+                // Not the host hanging up (§1.6): the connection itself is gone.
+                ExchangeError::Closed(_) if oml_transport::lost(&self.connection) => {
+                    ClientError::ConnectionLost
+                }
+                other => other.into(),
+            })?;
         Ok((response, started, started.elapsed()))
     }
 
@@ -684,6 +697,10 @@ impl ChatStream {
 
 /// True for the errors after which the app should stop and tell the user to pair again
 /// (§1.6), rather than retry.
+///
+/// Never true for `ConnectionLost`: a connection that ended by itself says nothing about the
+/// pairing. And `ClosedByHost` counts on a connection made for the request; one kept from
+/// earlier may have been closed since, so connect again once before acting on it.
 pub fn needs_pairing_again(error: &ClientError) -> bool {
     matches!(error, ClientError::ClosedByHost)
         || matches!(error, ClientError::Api(e) if e.kind == ErrorType::GrantRevoked)

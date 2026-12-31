@@ -13,7 +13,8 @@ use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use iroh::endpoint::{
-    IncomingAddr, NetReportConfig, PortmapperConfig, RecvStream, SendStream, VarInt, presets,
+    ConnectionError, IncomingAddr, NetReportConfig, PortmapperConfig, RecvStream, SendStream,
+    VarInt, presets,
 };
 use iroh::{EndpointAddr, PublicKey, RelayMode, SecretKey};
 use oml_proto::EndpointId;
@@ -175,6 +176,17 @@ pub async fn accept(incoming: Incoming, within: Duration) -> Option<Accepted> {
         connection,
         addr,
     })
+}
+
+/// True when the connection is over and the other side did not close it: nothing arrived for
+/// too long (a phone that slept, a network that changed), it was reset, or this side closed
+/// it, or the other side's QUIC stack gave up on it. False while it is open and when the
+/// other side's program closed it, which is how a host refuses an app (§2.6).
+pub fn lost(connection: &Connection) -> bool {
+    !matches!(
+        connection.close_reason(),
+        None | Some(ConnectionError::ApplicationClosed(_))
+    )
 }
 
 /// Closes a connection at once. Requests on it get no answer (§2.6).
