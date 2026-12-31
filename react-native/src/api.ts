@@ -66,7 +66,13 @@ export type ChatOptions = {
   maxWaitMs?: number;
   /** A limit for the whole answer. Without one, a host that keeps sending is not stopped. */
   maxTotalMs?: number;
-  /** Stops the chat. `chat` then resolves with what arrived and `complete: false`. */
+  /**
+   * Stops the chat. `chat` then resolves with what arrived and `complete: false`. If asking
+   * the native side to stop fails, the chat runs on to its own end, and `problem` is
+   * `internal` with the reason, unless the answer has a problem of its own. So a complete
+   * answer can come back with `problem` set. Pass `maxTotalMs` as well: it ends a chat that
+   * could not be stopped.
+   */
   signal?: StopSignal;
 };
 
@@ -371,7 +377,18 @@ export function createOml(native: NativeOml | null): Oml {
         );
       }
       // By name, so that it can only stop this chat, also when it overtakes it.
-      const stop = () => void module.stopChat(hostId, requestId);
+      let stopFailed: OmlError | null = null;
+      const stop = () => {
+        let stopping: Promise<void>;
+        try {
+          stopping = module.stopChat(hostId, requestId);
+        } catch (reason) {
+          stopping = Promise.reject(reason);
+        }
+        stopping.catch((reason: unknown) => {
+          stopFailed = new OmlError({ ...UNAVAILABLE, code: 'internal', message: `The chat could not be stopped: ${String(reason)}` });
+        });
+      };
       signal?.addEventListener('abort', stop);
       try {
         const result = await sent(module.chat(requestId, hostId, bodyJson, options.maxWaitMs ?? null, options.maxTotalMs ?? null));
@@ -379,7 +396,7 @@ export function createOml(native: NativeOml | null): Oml {
         return {
           text: result.text,
           complete: result.complete,
-          problem: result.problem ? new OmlError(result.problem) : null,
+          problem: result.problem ? new OmlError(result.problem) : stopFailed,
           model: result.model ?? null,
           usage: parseObject(result.usageJson),
           timings: { ...result.timings, queueEstimateMs: result.timings.queueEstimateMs ?? null },
