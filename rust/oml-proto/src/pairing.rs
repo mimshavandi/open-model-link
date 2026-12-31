@@ -88,6 +88,11 @@ pub fn verify_proof(
         .is_ok()
 }
 
+/// Writes a `nonce_h` as the pairing answer carries it.
+pub fn format_nonce(nonce_h: &[u8; 16]) -> String {
+    encoding::b64url(nonce_h)
+}
+
 /// The host's `nonce_h` as the pairing answer carries it: 16 bytes, base64url without padding
 /// (§1.3 step 4).
 pub fn parse_nonce(text: &str) -> Option<[u8; 16]> {

@@ -6,12 +6,15 @@
 //!   Port mapping isn't even in the build: iroh is compiled without its `portmapper` feature.
 //! - [`connect`] dials a host by its endpoint id at direct addresses, with ALPN `oml/0.1`.
 //!   It never sends 0-RTT data (§2.1): this crate has no call that does.
+//! - [`accept`] finishes the handshake of a connection a host was dialled with.
 //! - [`exchange`] is the app's side of one request (§2.6); [`serve`] is the host's side.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
-use iroh::endpoint::{NetReportConfig, PortmapperConfig, RecvStream, SendStream, VarInt, presets};
+use iroh::endpoint::{
+    IncomingAddr, NetReportConfig, PortmapperConfig, RecvStream, SendStream, VarInt, presets,
+};
 use iroh::{EndpointAddr, PublicKey, RelayMode, SecretKey};
 use oml_proto::EndpointId;
 
@@ -21,7 +24,7 @@ pub use http1::{
     Body, BodySender, ExchangeError, RequestBody, ResponseBody, Waits, exchange, serve,
 };
 pub use iroh::Endpoint;
-pub use iroh::endpoint::Connection;
+pub use iroh::endpoint::{Connection, Incoming};
 
 /// The ALPN identifier of this draft (§2.1).
 pub const ALPN: &[u8] = b"oml/0.1";
@@ -100,6 +103,11 @@ pub fn generate_key() -> [u8; 32] {
     SecretKey::generate().to_bytes()
 }
 
+/// The endpoint id that belongs to a long-term key.
+pub fn id_of_key(secret_key: &[u8; 32]) -> EndpointId {
+    EndpointId::from_bytes(*SecretKey::from_bytes(secret_key).public().as_bytes())
+}
+
 /// The endpoint's own id.
 pub fn id_of(endpoint: &Endpoint) -> EndpointId {
     EndpointId::from_bytes(*endpoint.id().as_bytes())
@@ -140,3 +148,36 @@ pub async fn connect(
 
 /// One request's stream pair, as one duplex for HTTP.
 pub(crate) type Duplex = tokio::io::Join<RecvStream, SendStream>;
+
+/// A connection a host accepted.
+#[derive(Debug, Clone)]
+pub struct Accepted {
+    pub connection: Connection,
+    /// The id the app proved in the handshake.
+    pub app: EndpointId,
+    /// The network address the handshake came from.
+    pub addr: Option<IpAddr>,
+}
+
+/// Finishes the handshake of an incoming connection, within `within`. `None` if it fails or
+/// takes longer: the attempt is dropped.
+///
+/// Take `incoming` from [`Endpoint::accept`] and call this in a task of its own, so that one
+/// slow handshake doesn't hold up the next connection.
+pub async fn accept(incoming: Incoming, within: Duration) -> Option<Accepted> {
+    let addr = match incoming.remote_addr() {
+        IncomingAddr::Ip(addr) => Some(addr.ip()),
+        _ => None,
+    };
+    let connection = tokio::time::timeout(within, incoming).await.ok()?.ok()?;
+    Some(Accepted {
+        app: remote_id(&connection),
+        connection,
+        addr,
+    })
+}
+
+/// Closes a connection at once. Requests on it get no answer (§2.6).
+pub fn close(connection: &Connection) {
+    connection.close(VarInt::from_u32(0), b"");
+}
