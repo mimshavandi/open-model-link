@@ -147,6 +147,8 @@ public actor PairedHosts {
     private var busy: [String: String] = [:]
     private var answers: [String: ChatAnswer] = [:]
     private var stopped: Set<String> = []
+    /// Hosts that `forget` is removing: no chat starts with them meanwhile.
+    private var forgetting: Set<String> = []
     /// Chats stopped by name before they began here: a stop can overtake its chat. The
     /// oldest goes first when there are too many, so a recent stop is never lost.
     private var stoppedEarlier: [String] = []
@@ -291,13 +293,26 @@ public actor PairedHosts {
     // MARK: Forgetting
 
     /// Removes the host and its key from this device. First asks the host to end the grant,
-    /// which needs the host to be reachable. True when the host confirmed; with false, the
-    /// host still lists the app until its user revokes it there.
+    /// which needs the host to be reachable: before the host is removed that takes up to the
+    /// connect wait (10 seconds) with the host off or on another network, and up to the
+    /// response wait (30 seconds) with a host that is reached but doesn't answer. So show
+    /// that something is happening. True when the host confirmed; with false, the host still
+    /// lists the app until its user revokes it there.
+    ///
+    /// A chat with the host that is running, or still connecting, is stopped and returns
+    /// as stopped; a chat that would start meanwhile is refused (`not_paired`). A host that
+    /// is not in the list is `not_paired`, also when it was just forgotten; a second
+    /// `forget` while one runs is `invalid_input`.
     @discardableResult
     public func forget(hostId: String) async throws -> Bool {
         // A list that cannot be read fails here, with the key and the grant untouched.
-        _ = try saved()
-        answers[hostId]?.cancel()
+        guard try saved().contains(where: { $0.id == hostId }) else { throw Self.notPaired }
+        guard !forgetting.contains(hostId) else {
+            throw HostError(code: "invalid_input", message: "This host is already being forgotten.")
+        }
+        forgetting.insert(hostId)
+        defer { forgetting.remove(hostId) }
+        stopChat(hostId: hostId)
         var told = false
         var mayConnectAgain = open[hostId] != nil
         while true {
@@ -316,6 +331,9 @@ public actor PairedHosts {
         await drop(hostId)
         try keys(for: hostId).delete()
         try save(try saved().filter { $0.id != hostId })
+        // A chat that finished connecting while the first drop waited kept its connection;
+        // with the key gone, nothing connects any more.
+        await drop(hostId)
         return told
     }
 
@@ -328,7 +346,8 @@ public actor PairedHosts {
         guard pairing == nil else {
             throw HostError(code: "invalid_input", message: "A pairing is running.")
         }
-        for answer in answers.values { answer.cancel() }
+        // Running chats, and chats still connecting, come back stopped.
+        for hostId in Array(busy.keys) { stopChat(hostId: hostId) }
         for hostId in Array(open.keys) { await drop(hostId) }
         // A pairing may have begun while this waited for the connections to close.
         guard pairing == nil else {
@@ -336,6 +355,9 @@ public actor PairedHosts {
         }
         try KeyStore.deleteAll(service: keychainService)
         if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
+        // Connections a chat kept while the drops above waited; with the keys gone, nothing
+        // connects any more.
+        for hostId in Array(open.keys) { await drop(hostId) }
     }
 
     // MARK: Chat
@@ -350,6 +372,7 @@ public actor PairedHosts {
         onDelta: @Sendable (_ piece: String, _ soFar: String) -> Void,
         onWaiting: @Sendable (_ position: UInt64?, _ estimatedWaitMs: UInt64?) -> Void
     ) async throws -> ChatOutcome {
+        guard !forgetting.contains(hostId) else { throw Self.notPaired }
         guard busy[hostId] == nil else {
             throw HostError(code: "invalid_input", message: "A chat with this host is already running.")
         }
@@ -396,6 +419,10 @@ public actor PairedHosts {
                 throw failure
             }
         }
+    }
+
+    private static var notPaired: HostError {
+        HostError(code: "not_paired", message: "This app is not paired with that host.", needsPairingAgain: true)
     }
 
     /// Stopped before the host began to answer.
@@ -469,22 +496,20 @@ public actor PairedHosts {
     // MARK: Connections
 
     private func link(to hostId: String) async throws -> HostLink {
-        if let kept = open[hostId] { return kept.link }
-        guard let host = try saved().first(where: { $0.id == hostId }),
-            let key = try keys(for: hostId).load()
-        else {
-            throw HostError(
-                code: "not_paired", message: "This app is not paired with that host.",
-                needsPairingAgain: true)
+        let host = try saved().first(where: { $0.id == hostId })
+        if let kept = open[hostId] {
+            // A kept connection is used only while the host is still in the list.
+            if host != nil { return kept.link }
+            await drop(hostId)
+            throw Self.notPaired
         }
+        guard let host, let key = try keys(for: hostId).load() else { throw Self.notPaired }
         let client = try await OmlClient.start(secretKey: key)
         do {
             let link = try await client.connect(hostId: host.id, addresses: host.addresses)
             guard try keys(for: hostId).load() == key else {
                 // Forgotten or paired again while connecting: this key is no longer the one.
-                throw HostError(
-                    code: "not_paired", message: "This app is not paired with that host.",
-                    needsPairingAgain: true)
+                throw Self.notPaired
             }
             if let other = open[hostId] {
                 // Another request connected meanwhile: one connection per host is enough.

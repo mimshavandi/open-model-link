@@ -202,6 +202,46 @@ test('the abort signal stops its own chat by name, once, and not after the end',
   assert.equal(later.calls.filter((c) => c[0] === 'stopChat').length, 1);
 });
 
+test('a stop the native side rejects leaves no unhandled rejection and is reported, not taken for a stop', async () => {
+  const unhandled: unknown[] = [];
+  const note = (reason: unknown) => void unhandled.push(reason);
+  process.on('unhandledRejection', note);
+  try {
+    for (const stopChat of [
+      async () => {
+        throw new Error('bridge gone');
+      },
+      () => {
+        throw new Error('bridge gone');
+      },
+    ]) {
+      const broken = fake({ stopChat: stopChat as NativeOml['stopChat'] });
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const real = broken.native.chat;
+      broken.native.chat = (async (...args: Parameters<NativeOml['chat']>) => {
+        await held;
+        return real(...args);
+      }) as NativeOml['chat'];
+      const controller = new AbortController();
+      const answer = createOml(broken.native).chat('cd', { model: 'chat', messages: [] }, { signal: controller.signal });
+      await new Promise((resolve) => setImmediate(resolve));
+      controller.abort();
+      await new Promise((resolve) => setImmediate(resolve));
+      release();
+      const result = await answer;
+      // The chat ran on to its end; the failed stop is what `problem` says.
+      assert.equal(result.text, 'Hello.');
+      assert.equal(result.problem?.code, 'internal');
+      assert.match(result.problem?.message ?? '', /could not be stopped: Error: bridge gone/);
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off('unhandledRejection', note);
+  }
+});
+
 test('a second pairing is refused here and does not end the first', () => {
   const { native, calls, send } = fake();
   const oml = createOml(native);

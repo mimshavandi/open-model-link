@@ -30,7 +30,8 @@ ANSWER = ["Hello", " from", " the", " stub", " model."]
 CUT_OFF = "Cut off."
 
 # The tests that pair, by the name of the variable their offer arrives in.
-OFFERS = ["OML_OFFER", "OML_OFFER_HOSTS", "OML_OFFER_KEY_FAILS", "OML_OFFER_RECONNECT", "OML_OFFER_REVOKE"]
+OFFERS = ["OML_OFFER", "OML_OFFER_HOSTS", "OML_OFFER_KEY_FAILS", "OML_OFFER_RECONNECT", "OML_OFFER_FORGET",
+          "OML_OFFER_REVOKE"]
 # The test with this offer fails to keep its key after the host approved: the host must end
 # up with no grant.
 ENDS_WITHOUT_GRANT = "OML_OFFER_KEY_FAILS"

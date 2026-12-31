@@ -53,7 +53,8 @@ The whole surface, with what each call does, is in [`src/api.ts`](src/api.ts).
 ## What the app does
 
 - **Ask before pairing**, with the host's name labelled as not verified, and show the check phrase until the pairing ends.
-- **Explain the local network.** iOS asks for the local-network permission the first time the app connects. Say why before that moment. A refusal has no error of its own: it is `unreachable`, like a host that is switched off, so the app's text names both and points to Settings.
+- **Explain the local network.** iOS asks for the local-network permission the first time the app connects. Say why before that moment. A refusal has no error of its own: pairing or a chat fails as `unreachable` after the 10-second connect wait, like a host that is switched off or on another network, and the host sees nothing. So the app's text for `unreachable` names both causes and points to Settings.
+- **Keep the screen awake while an answer arrives.** A locked phone suspends the app. The answer then ends only when the phone is unlocked again, with the text so far: usually as `cut_off`, or as `timeout` if `maxWaitMs` or `maxTotalMs` ran out meanwhile, and the host has dropped the connection about 30 seconds after the lock. The next chat connects anew without pairing again. `timings.totalMs` is wall-clock time, so it includes the time the phone was locked.
 - **Declare the permission text**: `NSLocalNetworkUsageDescription` in the app's `Info.plist` (in an Expo app, under `ios.infoPlist`).
 - **Send again only what may run twice.** After a lost connection the module sends a chat once more; the host may have received the first one.
 - **Treat text from the host as text from outside**: answers, error messages and `error.details`.
