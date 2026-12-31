@@ -186,8 +186,11 @@ fn percent_decode(text: &str) -> Option<String> {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' {
-            let pair = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
-            out.push(u8::from_str_radix(pair, 16).ok()?);
+            let pair = bytes.get(i + 1..i + 3)?;
+            if !pair.iter().all(u8::is_ascii_hexdigit) {
+                return None;
+            }
+            out.push(u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?);
             i += 3;
         } else {
             out.push(bytes[i]);
@@ -309,6 +312,8 @@ mod tests {
             ),
             (format!("{}&n=%E2%80", minimal()), OfferError::Invalid("n")),
             (format!("{}&n=%zz", minimal()), OfferError::Invalid("n")),
+            (format!("{}&n=%+1", minimal()), OfferError::Invalid("n")),
+            (format!("{}&n=abc%4", minimal()), OfferError::Invalid("n")),
             (
                 format!("{}&n={}", minimal(), "x".repeat(65)),
                 OfferError::NameTooLong,
