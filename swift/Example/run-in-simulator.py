@@ -26,6 +26,8 @@ import threading
 HERE = pathlib.Path(__file__).resolve().parent
 RUST = HERE.parent.parent / "rust"
 ANSWER = ["Hello", " from", " the", " stub", " model."]
+# The tests that pair, by the name of the variable their offer arrives in.
+OFFERS = ["OML_OFFER", "OML_OFFER_HOSTS"]
 # For everything after the host is built: a first build of the app, then the tests.
 DEADLINE_SECONDS = 20 * 60
 
@@ -83,6 +85,7 @@ def main():
     destination = sys.argv[1]
     # A plain kill ends the script through its `finally` blocks, like Ctrl-C does.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    signal.signal(signal.SIGHUP, lambda *_: sys.exit(129))
 
     subprocess.run(["cargo", "build", "--locked", "-p", "oml-ref-host"], cwd=RUST, check=True)
     meta = json.loads(subprocess.run(
@@ -93,107 +96,123 @@ def main():
     model = http.server.ThreadingHTTPServer(("127.0.0.1", 0), StubModel)
     threading.Thread(target=model.serve_forever, daemon=True).start()
 
-    with tempfile.TemporaryDirectory() as state:
-        os.chmod(state, 0o700)
-        (pathlib.Path(state) / "models.json").write_text(json.dumps([{
-            "id": "stub", "type": "chat", "context_tokens": 8192, "languages": ["en"],
-            "runs_on_this_computer": True}]))
-        host = subprocess.Popen(
-            [host_program, "pair", "--listen", f"127.0.0.1:{free_udp_port()}",
-             "--state", state, "--name", "Example host",
-             "--upstream", f"http://127.0.0.1:{model.server_address[1]}"],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, start_new_session=True)
+    with tempfile.TemporaryDirectory() as states:
+        hosts = []
         late = threading.Event()
 
         def too_late():
-            # Ending the host ends every wait below: they all watch it or the tests.
+            # Ending the hosts ends every wait below: they all watch a host or the tests.
             late.set()
-            stop(host)
+            for host in hosts:
+                stop(host)
 
         deadline = threading.Timer(DEADLINE_SECONDS, too_late)
         deadline.start()
         try:
-            code = run(host, destination, late)
+            # One host for each test that pairs: an offer works once.
+            for name in OFFERS:
+                state = pathlib.Path(states) / name
+                state.mkdir(mode=0o700)
+                (state / "models.json").write_text(json.dumps([{
+                    "id": "stub", "type": "chat", "context_tokens": 8192, "languages": ["en"],
+                    "runs_on_this_computer": True}]))
+                hosts.append(subprocess.Popen(
+                    [host_program, "pair", "--listen", f"127.0.0.1:{free_udp_port()}",
+                     "--state", state, "--name", "Example host",
+                     "--upstream", f"http://127.0.0.1:{model.server_address[1]}"],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                    start_new_session=True))
+            code = run(hosts, destination, late)
             if late.is_set():
                 print(f"stopped: not done after {DEADLINE_SECONDS} seconds", file=sys.stderr)
                 code = 1
             sys.exit(code)
         finally:
             deadline.cancel()
-            stop(host)
+            for host in hosts:
+                stop(host)
 
 
-def run(host, destination, late):
-    # The offer is the line after the host's sentence about copying it.
-    offer = None
-    for line in host.stdout:
-        if "copy this text into it" in line:
-            offer = host.stdout.readline().strip()
-            break
-    if not offer:
-        print("the host showed no offer", file=sys.stderr)
-        return 1
+class Person:
+    """The person at one host: approves the one capability, keeps both limits, and types
+    the check phrase only if the app has shown the same one. Anything else refuses."""
 
-    phrases = {}
-    both = threading.Event()
-    approved = threading.Event()
-
-    def note(who, phrase):
-        phrases[who] = "".join(phrase.split())
-        if len(phrases) == 2:
-            both.set()
-
-    def watch_host():
+    def __init__(self, name, host, shown_by_app, tests_over):
+        self.name = name
+        self.host = host
+        self.shown_by_app = shown_by_app
+        self.tests_over = tests_over
+        self.approved = threading.Event()
+        # The offer is the line after the host's sentence about copying it.
+        self.offer = None
         for line in host.stdout:
+            if "copy this text into it" in line:
+                self.offer = host.stdout.readline().strip()
+                break
+        threading.Thread(target=self.watch, daemon=True).start()
+
+    def watch(self):
+        answered = False
+        for line in self.host.stdout:
             sys.stdout.write("host | " + line)
-            if line.startswith("Check phrase:") and "host" not in phrases:
-                note("host", line.split(":", 1)[1])
+            if line.startswith("Check phrase:") and not answered:
+                answered = True
+                phrase = "".join(line.split(":", 1)[1].split())
+                threading.Thread(target=self.answer, args=(phrase,), daemon=True).start()
             # It follows the last question on the same line.
             if "Approved. The app is paired." in line:
-                approved.set()
+                self.approved.set()
 
-    threading.Thread(target=watch_host, daemon=True).start()
+    def answer(self, phrase):
+        # Only what the app showed for this host's own offer counts.
+        shown = (self.name, phrase)
+        while shown not in self.shown_by_app and not self.tests_over.wait(timeout=0.2):
+            pass
+        if shown not in self.shown_by_app:
+            print(f"the app never showed the host's check phrase {phrase}", file=sys.stderr)
+            phrase = "no"
+        if self.host.poll() is None:
+            self.host.stdin.write("\n\n\n" + phrase + "\n")
+            self.host.stdin.flush()
 
+
+def run(hosts, destination, late):
+    shown_by_app = set()
+    tests_over = threading.Event()
+    people = [Person(name, host, shown_by_app, tests_over) for name, host in zip(OFFERS, hosts)]
+    if not all(person.offer for person in people):
+        print("a host showed no offer", file=sys.stderr)
+        return 1
+
+    offers = {f"TEST_RUNNER_{name}": person.offer for name, person in zip(OFFERS, people)}
     tests = subprocess.Popen(
         ["xcodebuild", "test", "-project", "OmlExample.xcodeproj", "-scheme", "OmlExample",
          "-destination", destination],
-        cwd=HERE, env={**os.environ, "TEST_RUNNER_OML_OFFER": offer},
+        cwd=HERE, env={**os.environ, **offers},
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
 
     def watch_tests():
         for line in tests.stdout:
             if line.startswith("OML-PHRASE "):
-                note("app", line.split(" ", 1)[1])
+                _, name, phrase = line.split(" ", 2)
+                shown_by_app.add((name, "".join(phrase.split())))
             if "Test Case" in line or "Executed" in line or "error" in line or "** TEST" in line:
                 sys.stdout.write("test | " + line)
 
     threading.Thread(target=watch_tests, daemon=True).start()
     try:
-        # The person at the host: approve the one capability, keep both limits, and type the
-        # phrase only if the app shows the same one. Anything else refuses.
-        while not both.wait(timeout=1):
-            if tests.poll() is not None or host.poll() is not None:
-                break
-        if both.is_set() and phrases["host"] == phrases["app"]:
-            answer = phrases["host"]
-        else:
-            print(f"the check phrases differ or one is missing: {phrases}", file=sys.stderr)
-            answer = "no"
-        if host.poll() is None:
-            host.stdin.write("\n\n\n" + answer + "\n")
-            host.stdin.flush()
-
         while tests.poll() is None and not late.is_set():
             late.wait(timeout=1)
         if late.is_set():
             return 1
         code = tests.returncode
-        if code == 0 and not approved.is_set():
-            print("the tests passed but the host approved nothing", file=sys.stderr)
+        if code == 0 and not all(person.approved.is_set() for person in people):
+            print("the tests passed but a host approved nothing", file=sys.stderr)
             return 1
         return code
     finally:
         # Also when this script is stopped or fails: no test run is left behind.
+        tests_over.set()
         stop(tests)
 
 

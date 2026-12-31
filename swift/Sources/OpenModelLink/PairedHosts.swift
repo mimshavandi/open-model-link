@@ -1,0 +1,455 @@
+import Foundation
+
+/// A host this app is paired with, as it is kept on the device.
+public struct PairedHost: Codable, Sendable, Equatable {
+    public var id: String
+    /// The name from the pairing offer. The host chose it and nothing verified it.
+    public var name: String?
+    public var addresses: [String]
+    /// Unix time in seconds.
+    public var pairedAt: UInt64
+    public var lastReachedAt: UInt64?
+
+    public init(id: String, name: String?, addresses: [String], pairedAt: UInt64, lastReachedAt: UInt64?) {
+        (self.id, self.name, self.addresses) = (id, name, addresses)
+        (self.pairedAt, self.lastReachedAt) = (pairedAt, lastReachedAt)
+    }
+}
+
+/// An error in values that cross a bridge to another language: a code, a sentence, and
+/// whether the app has to pair again.
+public struct HostError: Error, Sendable, Equatable {
+    /// The host's error type (`grant_revoked`, `queue_full`, …) or one of the client's own:
+    /// `offer_invalid`, `offer_expired`, `relay_not_supported`, `unreachable`,
+    /// `connection_lost`, `closed_by_host`, `cut_off`, `timeout`, `cancelled`,
+    /// `invalid_input`, `protocol`, `not_paired`, `refused`, `keychain`, `storage`.
+    public var code: String
+    /// The library's sentence, or the host's, cleaned and cut by the library.
+    public var message: String
+    public var needsPairingAgain: Bool
+    public var status: UInt16?
+    public var param: String?
+    /// The host's `oml` details as JSON, as the host sent them: text from outside.
+    public var detailsJson: String?
+
+    public init(code: String, message: String, needsPairingAgain: Bool = false) {
+        self.code = code
+        self.message = message
+        self.needsPairingAgain = needsPairingAgain
+    }
+
+    public init(_ error: Error) {
+        if let already = error as? HostError {
+            self = already
+            return
+        }
+        guard let error = error as? OmlError else {
+            if case let KeyStoreError.keychain(status) = error {
+                self.init(code: "keychain", message: "The Keychain answered \(status).")
+            } else {
+                self.init(code: "storage", message: "Something on this device could not be read or written.")
+            }
+            return
+        }
+        let again = pairAgain(error)
+        // The generated description is the case's Swift name: not a sentence to show.
+        switch error {
+        case let .Host(kind, status, message, param, detailsJson):
+            self.init(code: kind, message: message, needsPairingAgain: again)
+            (self.status, self.param, self.detailsJson) = (status, param, detailsJson)
+        case let .OfferInvalid(message): self.init(code: "offer_invalid", message: message)
+        case .OfferExpired: self.init(code: "offer_expired", message: "The pairing offer has expired.")
+        case .RelayNotSupported:
+            self.init(code: "relay_not_supported", message: "The offer needs a relay, which is not supported.")
+        case let .Unreachable(message): self.init(code: "unreachable", message: message)
+        case .ClosedByHost:
+            self.init(
+                code: "closed_by_host", message: "The host closed the connection without an answer.",
+                needsPairingAgain: again)
+        case .ConnectionLost: self.init(code: "connection_lost", message: "The connection to the host was lost.")
+        case .CutOff: self.init(code: "cut_off", message: "The answer was cut off.")
+        case .TimedOut: self.init(code: "timeout", message: "The host sent nothing for too long.")
+        case .Cancelled: self.init(code: "cancelled", message: "Stopped.")
+        case let .InvalidInput(message): self.init(code: "invalid_input", message: message)
+        case let .Protocol(message): self.init(code: "protocol", message: message)
+        }
+    }
+}
+
+/// The library's rule, under a name that the property above does not hide. The file is also
+/// compiled outside this package, so the function is not named through the module.
+private func pairAgain(_ error: OmlError) -> Bool { needsPairingAgain(error: error) }
+
+/// What happens while pairing, in order: the phrase to show, then the end.
+public enum PairingStep: Sendable, Equatable {
+    /// Show this phrase until the next step, so the person can compare it with the host's.
+    case checkPhrase(String)
+    case paired(PairedHost)
+    /// Includes `refused`, `offer_expired` and `cancelled`.
+    case failed(HostError)
+}
+
+/// The end of a chat request.
+public struct ChatOutcome: Sendable, Equatable {
+    /// The whole answer, or what arrived of it.
+    public var text: String
+    /// False when the answer ended early: stopped, cut off, or too slow. `problem` says why.
+    public var complete: Bool
+    public var problem: HostError?
+    /// The `model` the host named in the answer, if it named one.
+    public var model: String?
+    /// The answer's `usage` object as JSON, if the host sent one.
+    public var usageJson: String?
+    public var timings: Timings
+}
+
+/// Several paired hosts for one app: a key for each in the Keychain, their ids and addresses
+/// in a file, and pairing and chat by host id. It is the layer a bridge to another language
+/// sits on: nothing it returns or takes is a key, and a caller never holds a connection.
+///
+/// A connection is kept between requests. When a kept one turns out to be over, because the
+/// app was in the background or the host was restarted, the request is sent once more on a
+/// new connection; only what a new connection says decides whether the app is still paired.
+public actor PairedHosts {
+    /// The pairing that is running. Its fields are read and written on the actor only.
+    private final class PairingRun {
+        var client: OmlClient?
+        var request: Pairing?
+        var cancelled = false
+        /// The host has approved and the key is being stored: too late to cancel.
+        var storing = false
+    }
+
+    private let file: URL
+    private let keychainService: String
+    private var open: [String: (client: OmlClient, link: HostLink)] = [:]
+    /// The chat that is running with each host, by the caller's name for it.
+    private var busy: [String: String] = [:]
+    private var answers: [String: ChatAnswer] = [:]
+    private var stopped: Set<String> = []
+    /// Chats stopped by name before they began here: a stop can overtake its chat.
+    private var stoppedEarlier: Set<String> = []
+    private var pairing: PairingRun?
+
+    /// `directory` holds `hosts.json`; it is made if it is not there. `keychainService`
+    /// names this app's keys in the Keychain, one item per host.
+    public init(directory: URL, keychainService: String) {
+        file = directory.appendingPathComponent("hosts.json")
+        self.keychainService = keychainService
+    }
+
+    private func keys(for hostId: String) -> KeyStore {
+        KeyStore(service: keychainService, account: hostId)
+    }
+
+    // MARK: The list
+
+    /// The hosts this app is paired with. A host whose key is not on this device, as after
+    /// a restore on another device, is not in the list. A list that cannot be read is an
+    /// error (`storage`), here and in every other call: nothing is guessed or thrown away.
+    public func list() throws -> [PairedHost] {
+        try saved().filter { (try keys(for: $0.id).load()) != nil }
+    }
+
+    private func saved() throws -> [PairedHost] {
+        guard FileManager.default.fileExists(atPath: file.path) else { return [] }
+        return try JSONDecoder().decode([PairedHost].self, from: Data(contentsOf: file))
+    }
+
+    private func save(_ hosts: [PairedHost]) throws {
+        var directory = file.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        // The key never leaves the device, so the list has no use in a backup either. Set
+        // on the folder, it holds for the file however often the file is replaced.
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try directory.setResourceValues(values)
+        var options: Data.WritingOptions = [.atomic]
+        #if os(iOS)
+            options.insert(.completeFileProtection)
+        #endif
+        try JSONEncoder().encode(hosts).write(to: file, options: options)
+    }
+
+    // MARK: Pairing
+
+    /// Pairs with the host of `offerText`. Call it after the person has confirmed the
+    /// host's name from `parseOffer`. Reports the phrase, then how it ended, and returns
+    /// then. One pairing runs at a time. Pairing again with a host replaces its key here;
+    /// the host keeps the grant of the old key until its user revokes it there.
+    public func pair(
+        offerText: String, manifestJson: String, onStep: @Sendable (PairingStep) -> Void
+    ) async {
+        guard pairing == nil else {
+            return onStep(.failed(HostError(code: "invalid_input", message: "A pairing is already running.")))
+        }
+        let run = PairingRun()
+        pairing = run
+        defer { if pairing === run { pairing = nil } }
+        do {
+            let offer = try parseOffer(text: offerText)
+            // A list that cannot be read fails here, before the host is asked anything.
+            _ = try saved()
+            // A new key for each pairing. It is stored only when the host has approved.
+            let key = generateKey()
+            let client = try await OmlClient.start(secretKey: key)
+            run.client = client
+            do {
+                if run.cancelled { throw OmlError.Cancelled }
+                let request = try await client.pair(offerText: offerText, manifestJson: manifestJson)
+                run.request = request
+                if run.cancelled {
+                    try? await request.abandon()
+                    throw OmlError.Cancelled
+                }
+                onStep(.checkPhrase(request.phrase()))
+                switch try await request.wait() {
+                case .approved:
+                    if run.cancelled {
+                        // Given up here while the host approved: the grant is not wanted.
+                        await end(grantOn: request.link())
+                        throw OmlError.Cancelled
+                    }
+                    run.storing = true
+                    let now = UInt64(Date().timeIntervalSince1970)
+                    let host = PairedHost(
+                        id: request.hostId(), name: offer.hostName, addresses: request.addresses(),
+                        pairedAt: now, lastReachedAt: now)
+                    let keys = keys(for: host.id)
+                    let before = try keys.load()
+                    await drop(host.id)
+                    do {
+                        try keys.save(key)
+                        try save(try saved().filter { $0.id != host.id } + [host])
+                    } catch {
+                        // Not stored: the device is as it was, and the host is told.
+                        if let before { try? keys.save(before) } else { try? keys.delete() }
+                        await end(grantOn: request.link())
+                        throw error
+                    }
+                    open[host.id] = (client, request.link())
+                    onStep(.paired(host))
+                    return
+                case .refused:
+                    throw HostError(code: "refused", message: "The host's user did not approve.")
+                case .expired:
+                    throw HostError(code: "timeout", message: "Nobody answered on the host in time.")
+                }
+            } catch {
+                await client.close()
+                throw error
+            }
+        } catch {
+            // Closing the client under a waiting request ends it with another error.
+            onStep(.failed(HostError(run.cancelled ? OmlError.Cancelled : error)))
+        }
+    }
+
+    private func end(grantOn link: HostLink) async {
+        _ = try? await link.call(method: "DELETE", path: "/oml/v0/grant", bodyJson: nil)
+    }
+
+    /// Gives up the pairing that is running. `pair` then ends with `cancelled`, unless the
+    /// host had approved and the key was already being stored. The host is told when it
+    /// has a request from this app by then.
+    public func cancelPairing() async {
+        guard let run = pairing, !run.storing, !run.cancelled else { return }
+        run.cancelled = true
+        try? await run.request?.abandon()
+        await run.client?.close()
+    }
+
+    // MARK: Forgetting
+
+    /// Removes the host and its key from this device. First asks the host to end the grant,
+    /// which needs the host to be reachable. True when the host confirmed; with false, the
+    /// host still lists the app until its user revokes it there.
+    @discardableResult
+    public func forget(hostId: String) async throws -> Bool {
+        answers[hostId]?.cancel()
+        var told = false
+        var mayConnectAgain = open[hostId] != nil
+        while true {
+            do {
+                let reply = try await link(to: hostId).call(
+                    method: "DELETE", path: "/oml/v0/grant", bodyJson: nil)
+                told = (200..<300).contains(reply.status)
+            } catch OmlError.ConnectionLost where mayConnectAgain, OmlError.ClosedByHost where mayConnectAgain {
+                // The kept connection was over: ask once more on a new one.
+                mayConnectAgain = false
+                await drop(hostId)
+                continue
+            } catch {}
+            break
+        }
+        await drop(hostId)
+        try keys(for: hostId).delete()
+        try save(try saved().filter { $0.id != hostId })
+        return told
+    }
+
+    // MARK: Chat
+
+    /// Sends a chat request and reports the answer as it grows. `bodyJson` is the request
+    /// without `stream`. One chat per host at a time; `requestId` is the caller's name for
+    /// this one. Throws when nothing was answered. When part of an answer arrived, or the
+    /// chat was stopped, returns what there is with `complete` false.
+    public func chat(
+        hostId: String, requestId: String = "", bodyJson: String, maxWaitMs: UInt64?, maxTotalMs: UInt64?,
+        onDelta: @Sendable (_ soFar: String) -> Void,
+        onWaiting: @Sendable (_ position: UInt64?, _ estimatedWaitMs: UInt64?) -> Void
+    ) async throws -> ChatOutcome {
+        guard busy[hostId] == nil else {
+            throw HostError(code: "invalid_input", message: "A chat with this host is already running.")
+        }
+        if stoppedEarlier.remove(requestId) != nil { return Self.stoppedEarly }
+        busy[hostId] = requestId
+        defer {
+            busy[hostId] = nil
+            answers[hostId] = nil
+            stopped.remove(hostId)
+        }
+        var mayConnectAgain = open[hostId] != nil
+        while true {
+            do {
+                let link = try await link(to: hostId)
+                if stopped.contains(hostId) { return Self.stoppedEarly }
+                let answer = try await link.chat(
+                    bodyJson: bodyJson, maxWaitMs: maxWaitMs, maxTotalMs: maxTotalMs)
+                answers[hostId] = answer
+                if stopped.contains(hostId) { answer.cancel() }
+                let outcome = await read(answer, from: hostId, onDelta: onDelta, onWaiting: onWaiting)
+                if outcome.text.isEmpty, let problem = outcome.problem, problem.code != "cancelled" {
+                    throw problem
+                }
+                return outcome
+            } catch OmlError.ConnectionLost where mayConnectAgain, OmlError.ClosedByHost where mayConnectAgain {
+                mayConnectAgain = false
+                await drop(hostId)
+            } catch {
+                if stopped.contains(hostId) { return Self.stoppedEarly }
+                // Nothing is forgotten here, whatever the error: `needsPairingAgain` tells
+                // the app, and the app calls `forget` when its user has been told. An error
+                // the host answered with came over a connection that works.
+                switch error {
+                case OmlError.Cancelled, OmlError.Host: break
+                default: await drop(hostId)
+                }
+                throw HostError(error)
+            }
+        }
+    }
+
+    /// Stopped before the host began to answer.
+    private static var stoppedEarly: ChatOutcome {
+        ChatOutcome(
+            text: "", complete: false, problem: HostError(OmlError.Cancelled),
+            timings: Timings(connectMs: 0, firstByteMs: 0, totalMs: 0, queueEstimateMs: nil))
+    }
+
+    private func read(
+        _ answer: ChatAnswer, from hostId: String,
+        onDelta: @Sendable (String) -> Void,
+        onWaiting: @Sendable (UInt64?, UInt64?) -> Void
+    ) async -> ChatOutcome {
+        var outcome = ChatOutcome(text: "", complete: false, timings: answer.timings())
+        do {
+            while let event = try await answer.next() {
+                switch event {
+                case let .waiting(position, estimatedWaitMs):
+                    onWaiting(position, estimatedWaitMs)
+                case let .chunk(text, json):
+                    if let chunk = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] {
+                        if let model = chunk["model"] as? String { outcome.model = model }
+                        if let usage = chunk["usage"] as? [String: Any],
+                            let data = try? JSONSerialization.data(withJSONObject: usage)
+                        {
+                            outcome.usageJson = String(decoding: data, as: UTF8.self)
+                        }
+                    }
+                    if let text, !text.isEmpty {
+                        outcome.text += text
+                        onDelta(outcome.text)
+                    }
+                }
+            }
+            outcome.complete = true
+            try? touch(hostId)
+        } catch {
+            // What arrived stays. After Stop the connection is still good; after anything
+            // else the next request starts with a new one.
+            if case OmlError.Cancelled = error {} else { await drop(hostId) }
+            outcome.problem = HostError(error)
+        }
+        outcome.timings = answer.timings()
+        return outcome
+    }
+
+    /// Stops the chat that is running with this host; with `requestId`, only if it is that
+    /// one. `chat` then returns what arrived. A stop by name that arrives before its chat
+    /// stops that chat when it begins.
+    public func stopChat(hostId: String, requestId: String? = nil) {
+        guard let running = busy[hostId], requestId == nil || requestId == running else {
+            // Not running: either it is over, or it has not begun here yet.
+            if let requestId, busy[hostId] == nil {
+                if stoppedEarlier.count >= 32 { stoppedEarlier.removeAll() }
+                stoppedEarlier.insert(requestId)
+            }
+            return
+        }
+        stopped.insert(hostId)
+        answers[hostId]?.cancel()
+    }
+
+    /// Closes every connection, for example when the app goes away. Nothing is forgotten.
+    public func close() async {
+        for hostId in Array(open.keys) { await drop(hostId) }
+    }
+
+    // MARK: Connections
+
+    private func link(to hostId: String) async throws -> HostLink {
+        if let kept = open[hostId] { return kept.link }
+        guard let host = try saved().first(where: { $0.id == hostId }),
+            let key = try keys(for: hostId).load()
+        else {
+            throw HostError(
+                code: "not_paired", message: "This app is not paired with that host.",
+                needsPairingAgain: true)
+        }
+        let client = try await OmlClient.start(secretKey: key)
+        do {
+            let link = try await client.connect(hostId: host.id, addresses: host.addresses)
+            guard try keys(for: hostId).load() == key else {
+                // Forgotten or paired again while connecting: this key is no longer the one.
+                throw HostError(
+                    code: "not_paired", message: "This app is not paired with that host.",
+                    needsPairingAgain: true)
+            }
+            if let other = open[hostId] {
+                // Another request connected meanwhile: one connection per host is enough.
+                await client.close()
+                return other.link
+            }
+            open[hostId] = (client, link)
+            return link
+        } catch {
+            await client.close()
+            throw error
+        }
+    }
+
+    /// Closes the connection to a host and the client under it. iOS can take a suspended
+    /// app's sockets away, and a client keeps its own, so the next request starts afresh.
+    private func drop(_ hostId: String) async {
+        guard let kept = open.removeValue(forKey: hostId) else { return }
+        await kept.client.close()
+    }
+
+    private func touch(_ hostId: String) throws {
+        var hosts = try saved()
+        guard let at = hosts.firstIndex(where: { $0.id == hostId }) else { return }
+        hosts[at].lastReachedAt = UInt64(Date().timeIntervalSince1970)
+        try save(hosts)
+    }
+}
