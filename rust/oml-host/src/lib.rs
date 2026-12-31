@@ -9,14 +9,20 @@
 //! socket, reads no clock and writes no file; the server does the first two and hands what to
 //! save to the program.
 
+pub mod chat;
 mod host;
 pub mod models;
+mod run_chat;
 mod server;
 pub mod time;
 
 pub use host::{
-    Approval, DecideError, ENDED_KEEP_SECS, Grant, GrantCapability, Handled, Host, HostConfig,
-    Limits, Peer, PendingCapability, PendingView, Reply, Saved,
+    Approval, ChatTicket, DecideError, ENDED_KEEP_SECS, Grant, GrantCapability, Handled, Hold,
+    Host, HostConfig, Limits, Peer, PendingCapability, PendingView, Reply, RequestOptions, Saved,
+    Turn,
 };
 pub use models::Model;
+pub use run_chat::{
+    Backend, BackendError, BackendFuture, ChatAnswer, ChatLimits, ChunkStream, answer_chat,
+};
 pub use server::{ServeLimits, Server};

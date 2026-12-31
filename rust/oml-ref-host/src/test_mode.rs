@@ -242,6 +242,7 @@ async fn answer(
             status,
             body,
             allow,
+            retry_after_secs: _,
         } => Ok(respond(
             StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
             body.as_ref(),
@@ -263,6 +264,8 @@ pub async fn run(options: &Options) -> Result<(), String> {
         implementation_version: env!("CARGO_PKG_VERSION").to_owned(),
         models,
         max_request_bytes: 1024 * 1024,
+        serves_chat: false,
+        chat_slots: 1,
     };
     let host = Arc::new(Host::new(config, saved)?);
     let listener = TcpListener::bind(SocketAddr::new(options.bind, options.port))

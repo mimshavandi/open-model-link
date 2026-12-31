@@ -133,6 +133,8 @@ fn host_for(state: &StateFolder, host_id: EndpointId, name: &str) -> Result<Host
         implementation_version: env!("CARGO_PKG_VERSION").to_owned(),
         models: state.models()?,
         max_request_bytes: 1024 * 1024,
+        serves_chat: false,
+        chat_slots: 1,
     };
     Host::new(config, state.saved()?)
 }
@@ -331,7 +333,13 @@ async fn run(
             }
         }
     };
-    let server = Server::start(host.clone(), endpoint, ServeLimits::default(), on_change);
+    let server = Server::start(
+        host.clone(),
+        endpoint,
+        ServeLimits::default(),
+        None,
+        on_change,
+    );
 
     println!("Host id: {}", oml_transport::id_of_key(&key));
     for addr in &addrs {

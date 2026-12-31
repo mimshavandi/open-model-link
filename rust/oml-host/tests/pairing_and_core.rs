@@ -39,6 +39,8 @@ fn host() -> Host {
         implementation_version: "0".into(),
         models,
         max_request_bytes: 1024,
+        serves_chat: false,
+        chat_slots: 1,
     };
     Host::new(config, Saved::default()).unwrap()
 }
@@ -500,6 +502,7 @@ fn the_core_endpoints_answer_for_the_grant() {
         wrong_method.reply,
         Reply::Answer {
             allow: Some("GET"),
+            retry_after_secs: None,
             ..
         }
     ));
@@ -634,6 +637,8 @@ fn a_grant_with_an_expiry_ends_then_and_survives_a_restart_until_then() {
             implementation_version: "0".into(),
             models: vec![],
             max_request_bytes: 1024,
+            serves_chat: false,
+            chat_slots: 1,
         },
         saved,
     )
@@ -673,6 +678,8 @@ fn a_grant_with_an_expiry_ends_then_and_survives_a_restart_until_then() {
         implementation_version: "0".into(),
         models: vec![],
         max_request_bytes: 1,
+        serves_chat: false,
+        chat_slots: 1,
     };
     assert!(Host::new(config, broken).is_err());
 }
