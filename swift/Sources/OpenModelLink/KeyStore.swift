@@ -71,6 +71,21 @@ public struct KeyStore: Sendable {
         guard status == errSecSuccess else { throw KeyStoreError.keychain(status) }
     }
 
+    /// Removes every key stored under `service`, whatever host it was for. Removing none is
+    /// not an error.
+    public static func deleteAll(service: String) throws {
+        let all: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrSynchronizable as String: false,
+            kSecUseDataProtectionKeychain as String: true,
+        ]
+        let status = SecItemDelete(all as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw KeyStoreError.keychain(status)
+        }
+    }
+
     /// Removes the key. Removing one that isn't there is not an error.
     public func delete() throws {
         let status = SecItemDelete(item as CFDictionary)

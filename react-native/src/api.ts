@@ -131,6 +131,7 @@ export type NativeOml = {
   cancelPairing(): Promise<void>;
   hosts(): Promise<NativeHost[] | Failed>;
   forget(hostId: string): Promise<{ toldHost: boolean } | Failed>;
+  forgetAll(): Promise<Record<string, never> | Failed>;
   chat(
     requestId: string,
     hostId: string,
@@ -150,7 +151,8 @@ export type NativeOml = {
   >;
   stopChat(hostId: string, requestId: string): Promise<void>;
   addListener(event: 'onPairing', listener: (e: NativePairingEvent) => void): Subscription;
-  addListener(event: 'onChatDelta', listener: (e: { requestId: string; soFar: string }) => void): Subscription;
+  /** Each new piece of the answer, in order: the whole text is put together on this side. */
+  addListener(event: 'onChatDelta', listener: (e: { requestId: string; piece: string }) => void): Subscription;
   addListener(
     event: 'onChatWaiting',
     listener: (e: { requestId: string; position?: number | null; estimatedWaitMs?: number | null }) => void,
@@ -179,6 +181,13 @@ export type Oml = {
    * not be reached: it then still lists the app until its user revokes it there.
    */
   forget(hostId: string): Promise<{ toldHost: boolean }>;
+  /**
+   * Removes every host and key of this app from the phone, for a list of hosts that can't be
+   * read (`storage`), which nothing else mends. Call it only after the person agreed: no host
+   * is told, so each still lists the app until its user revokes it there. Rejects with
+   * `invalid_input` while a pairing runs; running chats are stopped.
+   */
+  forgetAll(): Promise<void>;
   /**
    * Sends a chat request. Rejects with an `OmlError` when nothing was answered. Resolves
    * with `complete: false` when part of an answer arrived or the chat was stopped.
@@ -309,6 +318,11 @@ export function createOml(native: NativeOml | null): Oml {
       return result;
     },
 
+    async forgetAll() {
+      const result = await sent(need().forgetAll());
+      if (failed(result)) throw new OmlError(result.error);
+    },
+
     async chat(hostId, body, options = {}) {
       const module = need();
       const { onDelta, onWaiting, signal } = options;
@@ -337,7 +351,14 @@ export function createOml(native: NativeOml | null): Oml {
       const requestId = `${session}-chat-${++count}`;
       const listening: Subscription[] = [];
       if (onDelta) {
-        listening.push(module.addListener('onChatDelta', (e) => e.requestId === requestId && onDelta(e.soFar)));
+        let soFar = '';
+        listening.push(
+          module.addListener('onChatDelta', (e) => {
+            if (e.requestId !== requestId) return;
+            soFar += e.piece;
+            onDelta(soFar);
+          }),
+        );
       }
       if (onWaiting) {
         listening.push(

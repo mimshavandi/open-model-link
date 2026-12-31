@@ -48,7 +48,7 @@ The whole surface, with what each call does, is in [`src/api.ts`](src/api.ts).
 
 - One pairing at a time, and one chat per host at a time; a second one fails with `invalid_input`.
 - Pairing again with a host replaces its key on the device. The host keeps the grant of the old key until its user revokes it there.
-- A list of hosts that cannot be read fails every call with `storage`. Nothing is repaired or thrown away automatically.
+- A list of hosts that cannot be read fails every call with `storage`. Nothing is repaired or thrown away automatically. The way back is `forgetAll()`, after the person agreed: it removes the list and every key of the app, and tells no host, so each still lists the app until its user revokes it there. It is refused while a pairing runs.
 
 ## What the app does
 

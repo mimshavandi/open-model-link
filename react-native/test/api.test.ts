@@ -29,6 +29,10 @@ function fake(overrides: Partial<NativeOml> = {}) {
       };
     },
     stopChat: async (...args: unknown[]) => void calls.push(['stopChat', ...args]),
+    forgetAll: async () => {
+      calls.push(['forgetAll']);
+      return {};
+    },
     addListener: (event: string, listener: Listener) => {
       if (!listeners.has(event)) listeners.set(event, new Set());
       listeners.get(event)!.add(listener);
@@ -129,12 +133,14 @@ test('a chat passes its limits, reports only its own pieces, and cleans up', asy
   await new Promise((resolve) => setImmediate(resolve));
   assert.notEqual(requestId, '');
   send('onChatWaiting', { requestId, position: 2, estimatedWaitMs: null });
-  send('onChatDelta', { requestId, soFar: 'Hel' });
-  send('onChatDelta', { requestId: 'another', soFar: 'someone else' });
+  send('onChatDelta', { requestId, piece: 'Hel' });
+  send('onChatDelta', { requestId: 'another', piece: 'someone else' });
+  send('onChatDelta', { requestId, piece: 'lo.' });
   release();
   const result = await answer;
   assert.deepEqual(calls[0], ['chat', requestId, 'ab', '{"model":"chat","messages":[{"role":"user","content":"Hi"}]}', null, 5000]);
-  assert.deepEqual(pieces, ['Hel']);
+  // Pieces cross the bridge; the callback gets the whole text so far.
+  assert.deepEqual(pieces, ['Hel', 'Hello.']);
   assert.deepEqual(queue, [{ position: 2, estimatedWaitMs: null }]);
   assert.equal(result.text, 'Hello.');
   assert.equal(result.complete, true);
@@ -276,4 +282,14 @@ test('a pairing whose native call returns without an end is ended here', async (
   const second: string[] = [];
   oml.pair('offer', {}, (e) => second.push(e.state));
   assert.deepEqual(second, [], 'a new pairing was refused as already running');
+});
+
+test('forgetAll asks the native side once and passes its refusal on whole', async () => {
+  const { native, calls } = fake();
+  await createOml(native).forgetAll();
+  assert.deepEqual(calls, [['forgetAll']]);
+  const busy = { code: 'invalid_input', message: 'A pairing is running.', needsPairingAgain: false };
+  const refusing = fake({ forgetAll: async () => ({ error: busy }) });
+  await assert.rejects(createOml(refusing.native).forgetAll(), (e: OmlError) => e.code === 'invalid_input' && e.message === busy.message);
+  await assert.rejects(createOml(null).forgetAll(), (e: OmlError) => e.code === 'unavailable');
 });
