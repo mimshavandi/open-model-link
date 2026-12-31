@@ -10,7 +10,7 @@ use oml_proto::pairing::{CheckPhrase, ManifestDigest, format_nonce, verify_proof
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::chat::{self, ChatPlan};
+use crate::chat::{self, ChatPlan, EmbeddingsPlan};
 use crate::models::{Match, Model, meets, not_understood};
 use crate::time::rfc3339;
 
@@ -67,7 +67,8 @@ pub struct HostConfig {
     pub models: Vec<Model>,
     /// The largest request body the host reads.
     pub max_request_bytes: usize,
-    /// Whether the host serves the Chat profile (04 §4.5). The program that says yes gives
+    /// Whether the host serves the Chat profile: chat and embeddings (04 §4.5, §4.6). The
+    /// program that says yes gives
     /// the server a [`crate::Backend`].
     pub serves_chat: bool,
     /// How many requests the model server runs at once. The rest wait in the queue.
@@ -97,13 +98,21 @@ impl RequestOptions {
     }
 }
 
-/// A chat request the host accepted: it is in the queue under `id`. The program asks
-/// [`Host::turn`] until it may start, runs it, and calls [`Host::finish`] whatever happens.
+/// What an accepted request asks of the model server.
 #[derive(Debug, Clone, PartialEq)]
-pub struct ChatTicket {
+pub enum Planned {
+    Chat(ChatPlan),
+    Embeddings(EmbeddingsPlan),
+}
+
+/// A request for the model server that the host accepted: it is in the queue under `id`.
+/// The program asks [`Host::turn`] until it may start, runs it, and calls [`Host::finish`]
+/// whatever happens. [`crate::answer_ticket`] does all of that.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ticket {
     pub id: String,
     pub app: EndpointId,
-    pub plan: ChatPlan,
+    pub plan: Planned,
     pub queue_events: bool,
 }
 
@@ -208,9 +217,10 @@ pub struct Handled {
     pub close_connections: bool,
     /// [`Host::saved`] differs from before this call; write it down.
     pub state_changed: bool,
-    /// The request is a chat the host accepted. `reply` is then not to be written: the
-    /// answer is the model's, which the program gets by running the ticket.
-    pub chat: Option<ChatTicket>,
+    /// The request is one for the model server, and the host accepted it. `reply` is then
+    /// not to be written: the answer is the model's, which the program gets by running the
+    /// ticket.
+    pub ticket: Option<Ticket>,
 }
 
 /// One capability of a pending request, for the approval screen (01 §1.4).
@@ -550,7 +560,7 @@ impl Host {
         now: u64,
     ) -> Handled {
         let mut state = self.state();
-        let mut chat = None;
+        let mut ticket = None;
         let mut state_changed = state.sweep(now);
         let mut close_connections = false;
         let path = path.split('?').next().unwrap_or_default();
@@ -589,7 +599,7 @@ impl Host {
                 "/oml/v0/pair" => "POST",
                 "/oml/v0/grant" => "GET, DELETE",
                 "/oml/v0/host" | "/oml/v0/capabilities" | "/oml/v0/queue" | "/v1/models" => "GET",
-                "/v1/chat/completions" if self.config.serves_chat => "POST",
+                "/v1/chat/completions" | "/v1/embeddings" if self.config.serves_chat => "POST",
                 _ if pending_id.is_some() => "GET, DELETE",
                 _ => {
                     break 'reply refuse(
@@ -616,7 +626,10 @@ impl Host {
                 self.config.max_request_bytes
             };
             if body.len() > limit {
-                break 'reply refuse(ErrorType::PayloadTooLarge, "The request body is too large.");
+                let error =
+                    ApiError::new(ErrorType::PayloadTooLarge, "The request body is too large.")
+                        .with_detail("max_bytes", limit);
+                break 'reply error_reply(&error);
             }
             match (method, path) {
                 ("POST", "/oml/v0/pair") => self.pair(&mut state, peer, body, now),
@@ -654,11 +667,18 @@ impl Host {
                     answer(200, self.capabilities(&state.grants[&peer.app], busy))
                 }
                 ("GET", "/oml/v0/queue") => answer(200, Self::queue(&state, &peer.app)),
-                ("POST", "/v1/chat/completions") => {
-                    match self.begin_chat(&mut state, &peer.app, options, body, now) {
-                        Ok(ticket) => {
-                            chat = Some(ticket);
-                            // Not written: see `Handled::chat`.
+                ("POST", "/v1/chat/completions" | "/v1/embeddings") => {
+                    let planned = |grant: &Grant| {
+                        if path == "/v1/embeddings" {
+                            chat::plan_embeddings(body, grant).map(Planned::Embeddings)
+                        } else {
+                            chat::plan(body, grant).map(Planned::Chat)
+                        }
+                    };
+                    match self.begin(&mut state, &peer.app, options, planned, now) {
+                        Ok(accepted) => {
+                            ticket = Some(accepted);
+                            // Not written: see `Handled::ticket`.
                             Reply::NoAnswer
                         }
                         Err(reply) => reply,
@@ -693,7 +713,7 @@ impl Host {
             reply,
             close_connections,
             state_changed,
-            chat,
+            ticket,
         }
     }
 
@@ -718,16 +738,17 @@ impl Host {
         json!({ "host_state": if busy { "busy" } else { "idle" }, "items": items })
     }
 
-    /// `POST /v1/chat/completions` up to the queue: the request against the grant, then the
-    /// app's limits, then whether the work can be queued (04 §4.9, checks 3 to 8).
-    fn begin_chat(
+    /// A request for the model server up to the queue: the request against the grant
+    /// (`planned`), then the app's limits, then whether the work can be queued (04 §4.9,
+    /// checks 3 to 8).
+    fn begin(
         &self,
         state: &mut State,
         app: &EndpointId,
         options: RequestOptions,
-        body: &[u8],
+        planned: impl Fn(&Grant) -> Result<Planned, ApiError>,
         now: u64,
-    ) -> Result<ChatTicket, Reply> {
+    ) -> Result<Ticket, Reply> {
         let grant = &state.grants[app];
         if options.max_wait_unreadable {
             return Err(error_reply(
@@ -738,7 +759,7 @@ impl Host {
                 .with_param("OML-Max-Wait"),
             ));
         }
-        let plan = chat::plan(body, grant).map_err(|error| error_reply(&error))?;
+        let plan = planned(grant).map_err(|error| error_reply(&error))?;
         let limits = grant.limits.clone();
 
         let limited = |limit: &str| {
@@ -796,7 +817,7 @@ impl Host {
             running: false,
             arrived: state.tick,
         });
-        Ok(ChatTicket {
+        Ok(Ticket {
             id,
             app: *app,
             plan,

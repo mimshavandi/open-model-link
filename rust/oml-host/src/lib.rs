@@ -17,12 +17,13 @@ mod server;
 pub mod time;
 
 pub use host::{
-    Approval, ChatTicket, DecideError, ENDED_KEEP_SECS, Grant, GrantCapability, Handled, Hold,
-    Host, HostConfig, Limits, Peer, PendingCapability, PendingView, Reply, RequestOptions, Saved,
-    Turn,
+    Approval, DecideError, ENDED_KEEP_SECS, Grant, GrantCapability, Handled, Hold, Host,
+    HostConfig, Limits, Peer, PendingCapability, PendingView, Planned, Reply, RequestOptions,
+    Saved, Ticket, Turn,
 };
 pub use models::Model;
 pub use run_chat::{
-    Backend, BackendError, BackendFuture, ChatAnswer, ChatLimits, ChunkStream, answer_chat,
+    Backend, BackendError, BackendFuture, ChatAnswer, ChatLimits, ChunkStream, EmbeddingsFuture,
+    answer_ticket,
 };
 pub use server::{ServeLimits, Server};

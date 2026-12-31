@@ -1,10 +1,11 @@
-//! A chat request checked against the grant (spec 03 §3.4, 04 §4.1, §4.5), in the order of
-//! checks of 04 §4.9, and turned into what the model server is sent.
+//! A chat or embeddings request checked against the grant (spec 03 §3.4, 04 §4.1, §4.5,
+//! §4.6), in the order of checks of 04 §4.9, and turned into what the model server is sent.
 
+use base64::Engine;
 use oml_proto::error::{ApiError, ErrorType};
 use serde_json::{Map, Value, json};
 
-use crate::host::Grant;
+use crate::host::{Grant, GrantCapability};
 
 /// A chat request that passed every check that needs only the request and the grant.
 #[derive(Debug, Clone, PartialEq)]
@@ -336,6 +337,79 @@ fn without_nulls(value: &Value) -> Value {
     }
 }
 
+/// The capability of the grant that a request's `model` names.
+struct Resolved<'a> {
+    capability: &'a GrantCapability,
+    /// Whether `model` was the capability's id, and not a model id.
+    by_capability: bool,
+    /// The capability as the manifest declares it.
+    declared: Option<&'a Value>,
+    /// For `oml.capability`.
+    detail: Value,
+}
+
+/// Finds the capability that `asked` names: a capability id of the manifest, or a model id
+/// bound to a capability whose type `serves` (03 §3.4). Anything else is outside the grant.
+fn resolve<'a>(
+    grant: &'a Grant,
+    asked: &str,
+    serves: impl Fn(&str) -> bool,
+    not_for_this: &str,
+) -> Result<Resolved<'a>, ApiError> {
+    let declared = grant.manifest["capabilities"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let by_capability = grant.capabilities.iter().find(|c| c.id == asked);
+    let capability = match by_capability {
+        Some(capability) => capability,
+        None => {
+            if let Some(refused) = declared.iter().find(|c| c["id"] == asked) {
+                // In the manifest, and not approved by the user.
+                return Err(
+                    outside("The user did not approve that capability for this app.")
+                        .with_detail("capability", named(refused)),
+                );
+            }
+            grant
+                .capabilities
+                .iter()
+                .find(|c| serves(&c.kind) && c.models.iter().any(|m| m == asked))
+                .ok_or_else(|| {
+                    outside("That model is not one this app may use.").with_param("model")
+                })?
+        }
+    };
+    let detail = json!({ "id": capability.id, "type": capability.kind });
+    if !serves(&capability.kind) {
+        return Err(outside(not_for_this).with_detail("capability", detail));
+    }
+    Ok(Resolved {
+        capability,
+        by_capability: by_capability.is_some(),
+        declared: declared.iter().find(|c| c["id"] == capability.id.as_str()),
+        detail,
+    })
+}
+
+impl Resolved<'_> {
+    /// A model the capability is bound to. Asked for by id, it is that one.
+    fn model(&self, asked: &str) -> Result<&String, ApiError> {
+        let model = if self.by_capability {
+            self.capability.models.first()
+        } else {
+            self.capability.models.iter().find(|m| *m == asked)
+        };
+        model.ok_or_else(|| {
+            ApiError::new(
+                ErrorType::CapabilityMissing,
+                "This computer has no model for that capability yet.",
+            )
+            .with_detail("capability", self.detail.clone())
+        })
+    }
+}
+
 /// Checks a chat request's body against `grant` and says how to run it, or which error the
 /// order of checks gives (04 §4.9, from `invalid_request` to `unsupported_parameter`).
 pub fn plan(body: &[u8], grant: &Grant) -> Result<ChatPlan, ApiError> {
@@ -357,40 +431,14 @@ pub fn plan(body: &[u8], grant: &Grant) -> Result<ChatPlan, ApiError> {
     let asked = asked.unwrap_or_default();
 
     // The grant: the capability, the model, then the capability's constraints.
-    let declared = grant.manifest["capabilities"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
     let chat = |kind: &str| kind == "chat" || kind == "vision";
-    let by_capability = grant.capabilities.iter().find(|c| c.id == asked);
-    let capability = match by_capability {
-        Some(capability) => capability,
-        None => {
-            if let Some(refused) = declared.iter().find(|c| c["id"] == asked) {
-                // In the manifest, and not approved by the user.
-                return Err(
-                    outside("The user did not approve that capability for this app.")
-                        .with_detail("capability", named(refused)),
-                );
-            }
-            grant
-                .capabilities
-                .iter()
-                .find(|c| chat(&c.kind) && c.models.iter().any(|m| m == asked))
-                .ok_or_else(|| {
-                    outside("That model is not one this app may use.").with_param("model")
-                })?
-        }
+    let resolved = resolve(grant, asked, chat, "That capability is not for chat.")?;
+    let (capability, detail) = (resolved.capability, resolved.detail.clone());
+    let allows = |name: &str| {
+        resolved
+            .declared
+            .is_some_and(|c| c["constraints"][name] == Value::Bool(true))
     };
-    let detail = json!({ "id": capability.id, "type": capability.kind });
-    if !chat(&capability.kind) {
-        return Err(outside("That capability is not for chat.").with_detail("capability", detail));
-    }
-    let constraints = declared
-        .iter()
-        .find(|c| c["id"] == capability.id.as_str())
-        .map(|c| &c["constraints"]);
-    let allows = |name: &str| constraints.is_some_and(|c| c[name] == Value::Bool(true));
     if found.has_image && capability.kind != "vision" {
         return Err(
             outside("That capability does not take images.").with_detail("capability", detail)
@@ -413,19 +461,7 @@ pub fn plan(body: &[u8], grant: &Grant) -> Result<ChatPlan, ApiError> {
             );
         }
     }
-    // A model the capability is bound to. Asked for by id, it is that one.
-    let model = if by_capability.is_some() {
-        capability.models.first()
-    } else {
-        capability.models.iter().find(|m| *m == asked)
-    };
-    let Some(model) = model else {
-        return Err(ApiError::new(
-            ErrorType::CapabilityMissing,
-            "This computer has no model for that capability yet.",
-        )
-        .with_detail("capability", detail));
-    };
+    let model = resolved.model(asked)?;
     if let Some(error) = found.unsupported.take() {
         return Err(error);
     }
@@ -456,6 +492,152 @@ pub fn plan(body: &[u8], grant: &Grant) -> Result<ChatPlan, ApiError> {
         stream,
         request,
     })
+}
+
+/// An embeddings request that passed every check that needs only the request and the grant.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EmbeddingsPlan {
+    pub capability: String,
+    pub model: String,
+    /// The app asked for `encoding_format: "base64"`.
+    pub base64: bool,
+    /// The size the app asked for. Only the model's own size is served (04 §4.6).
+    pub dimensions: Option<u64>,
+    /// How many texts the request has.
+    pub inputs: usize,
+    /// What to send to the model server. It is always asked for numbers.
+    pub request: Value,
+}
+
+/// Checks an embeddings request's body against `grant` (04 §4.6), as [`plan`] does for chat.
+pub fn plan_embeddings(body: &[u8], grant: &Grant) -> Result<EmbeddingsPlan, ApiError> {
+    let invalid = |message: &str| ApiError::new(ErrorType::InvalidRequest, message);
+    let request: Value =
+        serde_json::from_slice(body).map_err(|_| invalid("The request body is not JSON."))?;
+    let fields = request
+        .as_object()
+        .ok_or_else(|| invalid("An embeddings request is a JSON object."))?;
+    let mut found = Found::default();
+    let asked = get(fields, "model").and_then(Value::as_str);
+    if asked.is_none() {
+        found.invalid("model", "An embeddings request names a model.");
+    }
+    only(
+        &mut found,
+        fields,
+        &["model", "input", "encoding_format", "dimensions"],
+        "",
+    );
+    let inputs = match get(fields, "input") {
+        Some(Value::String(_)) => 1,
+        Some(Value::Array(items)) if !items.is_empty() && items.iter().all(Value::is_string) => {
+            items.len()
+        }
+        // Token arrays: text only (04 §4.6).
+        Some(Value::Array(items))
+            if !items.is_empty() && items.iter().all(|i| i.is_number() || i.is_array()) =>
+        {
+            found.unsupported("input");
+            0
+        }
+        _ => {
+            found.invalid("input", "input is a text or an array of texts.");
+            0
+        }
+    };
+    let base64 = match get(fields, "encoding_format").map(Value::as_str) {
+        None | Some(Some("float")) => false,
+        Some(Some("base64")) => true,
+        Some(_) => {
+            found.invalid("encoding_format", "encoding_format is float or base64.");
+            false
+        }
+    };
+    let dimensions = get(fields, "dimensions").map(Value::as_u64);
+    if matches!(dimensions, Some(None | Some(0))) {
+        found.invalid("dimensions", "dimensions is a whole number of at least 1.");
+    }
+    if let Some(error) = found.invalid.take() {
+        return Err(error);
+    }
+    let asked = asked.unwrap_or_default();
+    let resolved = resolve(
+        grant,
+        asked,
+        |kind| kind == "embeddings",
+        "That capability is not for embeddings.",
+    )?;
+    let model = resolved.model(asked)?;
+    if let Some(error) = found.unsupported.take() {
+        return Err(error);
+    }
+    Ok(EmbeddingsPlan {
+        capability: resolved.capability.id.clone(),
+        model: model.clone(),
+        base64,
+        dimensions: dimensions.flatten(),
+        inputs,
+        request: json!({ "model": model, "input": fields["input"], "encoding_format": "float" }),
+    })
+}
+
+/// An embeddings answer as the app gets it: one vector for each text, in order, all of one
+/// size. `Ok(Err(_))` is the app's error: it asked for a size the model doesn't have.
+pub fn embeddings(
+    answer: &Value,
+    plan: &EmbeddingsPlan,
+) -> Result<Result<Value, ApiError>, BadAnswer> {
+    let items = answer["data"]
+        .as_array()
+        .filter(|items| items.len() == plan.inputs)
+        .ok_or(BadAnswer("does not have one embedding for each text"))?;
+    let mut vectors: Vec<Vec<f32>> = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        if item["index"].as_u64().is_some_and(|i| i != index as u64) {
+            return Err(BadAnswer("has its embeddings out of order"));
+        }
+        let vector: Option<Vec<f32>> = item["embedding"].as_array().and_then(|numbers| {
+            numbers
+                .iter()
+                .map(|n| n.as_f64().map(|n| n as f32).filter(|n| n.is_finite()))
+                .collect()
+        });
+        match vector {
+            Some(vector) if !vector.is_empty() => vectors.push(vector),
+            _ => return Err(BadAnswer("has an embedding that is not a list of numbers")),
+        }
+    }
+    let size = vectors[0].len();
+    if vectors.iter().any(|v| v.len() != size) {
+        return Err(BadAnswer("has embeddings of different sizes"));
+    }
+    if plan.dimensions.is_some_and(|asked| asked != size as u64) {
+        return Ok(Err(ApiError::new(
+            ErrorType::UnsupportedParameter,
+            "This host serves only the model's own embedding size.",
+        )
+        .with_param("dimensions")));
+    }
+    let data: Vec<Value> = vectors
+        .iter()
+        .enumerate()
+        .map(|(index, vector)| {
+            let embedding = if plan.base64 {
+                // OpenAI's form: the numbers as little-endian 32-bit floats.
+                let bytes: Vec<u8> = vector.iter().flat_map(|n| n.to_le_bytes()).collect();
+                json!(base64::engine::general_purpose::STANDARD.encode(bytes))
+            } else {
+                json!(vector)
+            };
+            json!({ "object": "embedding", "index": index, "embedding": embedding })
+        })
+        .collect();
+    let mut out = json!({ "object": "list", "model": plan.model, "data": data });
+    let count = |name: &str| answer["usage"][name].as_u64();
+    if let (Some(prompt), Some(total)) = (count("prompt_tokens"), count("total_tokens")) {
+        out["usage"] = json!({ "prompt_tokens": prompt, "total_tokens": total });
+    }
+    Ok(Ok(out))
 }
 
 /// The fields of a usage object, if all three counts are there.
@@ -774,6 +956,84 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn embeddings_are_checked_like_chat_and_answered_in_the_form_asked_for() {
+        let ask = |body: Value| plan_embeddings(body.to_string().as_bytes(), &grant());
+        let kind = |body: Value| {
+            let error = ask(body).unwrap_err();
+            (error.kind, error.param)
+        };
+        use ErrorType::{InvalidRequest, OutsideGrant, UnsupportedParameter};
+        let planned = ask(json!({ "model": "embed", "input": ["a", "b"] })).unwrap();
+        assert_eq!(
+            (planned.model.as_str(), planned.inputs, planned.base64),
+            ("e1", 2, false)
+        );
+        assert_eq!(
+            planned.request,
+            json!({ "model": "e1", "input": ["a", "b"], "encoding_format": "float" })
+        );
+        assert!(ask(json!({ "model": "e1", "input": "a", "dimensions": null })).is_ok());
+        assert_eq!(kind(json!({ "model": "embed" })).0, InvalidRequest);
+        assert_eq!(
+            kind(json!({ "model": "embed", "input": [] })).0,
+            InvalidRequest
+        );
+        assert_eq!(
+            kind(json!({ "model": "embed", "input": "a", "dimensions": 0 })).0,
+            InvalidRequest
+        );
+        // A chat capability, a chat model and an unknown model are outside the grant.
+        for model in ["main", "m1", "nothing"] {
+            assert_eq!(
+                kind(json!({ "model": model, "input": "a", "x": 1 })).0,
+                OutsideGrant
+            );
+        }
+        assert_eq!(
+            kind(json!({ "model": "embed", "input": [[1, 2, 3]] })),
+            (UnsupportedParameter, Some("input".into()))
+        );
+        assert_eq!(
+            kind(json!({ "model": "embed", "input": "a", "user": "someone" })),
+            (UnsupportedParameter, Some("user".into()))
+        );
+
+        let from_server = json!({ "object": "list", "model": "file.gguf", "extra": 1,
+            "data": [{ "index": 0, "embedding": [0.5, -1.0] }, { "index": 1, "embedding": [2.0, 0.0] }],
+            "usage": { "prompt_tokens": 2, "total_tokens": 2 } });
+        assert_eq!(
+            embeddings(&from_server, &planned).unwrap().unwrap(),
+            json!({ "object": "list", "model": "e1",
+                "data": [{ "object": "embedding", "index": 0, "embedding": [0.5, -1.0] },
+                    { "object": "embedding", "index": 1, "embedding": [2.0, 0.0] }],
+                "usage": { "prompt_tokens": 2, "total_tokens": 2 } })
+        );
+        let coded = EmbeddingsPlan {
+            base64: true,
+            ..planned.clone()
+        };
+        let answer = embeddings(&from_server, &coded).unwrap().unwrap();
+        // 0.5 and -1.0 as little-endian 32-bit floats.
+        assert_eq!(answer["data"][0]["embedding"], "AAAAPwAAgL8=");
+        // Only the model's own size.
+        let sized = |dimensions| EmbeddingsPlan {
+            dimensions: Some(dimensions),
+            ..planned.clone()
+        };
+        assert!(embeddings(&from_server, &sized(2)).unwrap().is_ok());
+        let error = embeddings(&from_server, &sized(3)).unwrap().unwrap_err();
+        assert_eq!(
+            (error.kind, error.param),
+            (UnsupportedParameter, Some("dimensions".into()))
+        );
+        let one = EmbeddingsPlan {
+            inputs: 1,
+            ..planned
+        };
+        assert!(embeddings(&from_server, &one).is_err());
     }
 
     #[test]

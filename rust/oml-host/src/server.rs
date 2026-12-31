@@ -18,7 +18,7 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 
 use crate::host::{Handled, Host, Peer, Reply, RequestOptions};
-use crate::run_chat::{Backend, ChatLimits, answer_chat};
+use crate::run_chat::{Backend, ChatLimits, answer_ticket};
 use crate::time::unix_now as now;
 
 /// What one server allows at once, and for how long.
@@ -329,11 +329,11 @@ impl Shared {
             reply,
             close_connections,
             state_changed,
-            chat,
+            ticket,
         } = self
             .host
             .handle_with(peer, head.method.as_str(), path, options, &bytes, now());
-        if let Some(ticket) = chat {
+        if let Some(ticket) = ticket {
             let Some(backend) = self.backend.clone() else {
                 // The program said the host serves chat and gave no backend.
                 self.host.finish(&ticket.id);
@@ -342,7 +342,7 @@ impl Shared {
             };
             // From here the chat's own limits apply, not the limit on one request.
             *after.lock().unwrap_or_else(PoisonError::into_inner) = Some(After::Chat);
-            return answer_chat(self.host.clone(), backend, ticket, self.limits.chat, now).await;
+            return answer_ticket(self.host.clone(), backend, ticket, self.limits.chat, now).await;
         }
         if state_changed {
             // Before the answer: an app that is told its grant ended can rely on it.

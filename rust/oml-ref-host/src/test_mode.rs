@@ -17,7 +17,10 @@ use http::{Method, Request, Response, StatusCode, header};
 use http_body_util::BodyExt;
 use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
-use oml_host::{Grant, GrantCapability, Host, HostConfig, Model, Peer, Reply, Saved};
+use oml_host::{
+    Backend, BackendFuture, ChatAnswer, ChatLimits, EmbeddingsFuture, Grant, GrantCapability, Hold,
+    Host, HostConfig, Model, Peer, Reply, RequestOptions, Saved, answer_ticket,
+};
 use oml_proto::EndpointId;
 use oml_transport::Body;
 use serde_json::{Value, json};
@@ -136,6 +139,74 @@ fn load(fixture: &Value, now: u64) -> Result<(Saved, Vec<Model>), String> {
     Ok((saved, models))
 }
 
+/// The model of the test mode: it says the same few words to every request, so that the
+/// suite can check the host's side of chat without a model.
+struct Echo;
+
+const ECHO_SAYS: [&str; 4] = ["Hello", " from", " the", " test host."];
+
+impl Backend for Echo {
+    fn embeddings(&self, request: Value) -> EmbeddingsFuture<'_> {
+        Box::pin(async move {
+            let texts: Vec<&str> = match &request["input"] {
+                Value::Array(texts) => texts.iter().filter_map(Value::as_str).collect(),
+                text => text.as_str().into_iter().collect(),
+            };
+            // Four numbers from the text's bytes: the same text, the same vector.
+            let data: Vec<Value> = texts
+                .iter()
+                .map(|text| {
+                    let mut sums = [0u32; 4];
+                    for (index, byte) in text.bytes().enumerate() {
+                        sums[index % 4] += u32::from(byte);
+                    }
+                    json!({ "embedding": sums.map(|sum| f64::from(sum % 1000) / 1000.0) })
+                })
+                .collect();
+            Ok(json!({ "data": data,
+                "usage": { "prompt_tokens": texts.len(), "total_tokens": texts.len() } }))
+        })
+    }
+
+    fn chat(&self, request: Value) -> BackendFuture<'_> {
+        Box::pin(async move {
+            let asked = request["messages"].as_array().map_or(0, Vec::len);
+            let usage = json!({ "prompt_tokens": asked, "completion_tokens": ECHO_SAYS.len(),
+                "total_tokens": asked + ECHO_SAYS.len() });
+            if request["stream"] != json!(true) {
+                return Ok(ChatAnswer::Whole(json!({
+                    "id": "chatcmpl-echo",
+                    "choices": [{ "index": 0, "finish_reason": "stop",
+                        "message": { "role": "assistant", "content": ECHO_SAYS.concat() } }],
+                    "usage": usage,
+                })));
+            }
+            let chunk = |delta: Value, finish: Value| {
+                json!({ "id": "chatcmpl-echo",
+                    "choices": [{ "index": 0, "delta": delta, "finish_reason": finish }] })
+            };
+            let mut chunks: Vec<Value> = ECHO_SAYS
+                .iter()
+                .map(|word| chunk(json!({ "role": "assistant", "content": word }), Value::Null))
+                .collect();
+            chunks.push(chunk(json!({}), json!("stop")));
+            if request["stream_options"]["include_usage"] == json!(true) {
+                chunks.push(json!({ "id": "chatcmpl-echo", "choices": [], "usage": usage }));
+            }
+            let (sender, receiver) = tokio::sync::mpsc::channel(chunks.len());
+            for chunk in chunks {
+                // The channel has room for all of them.
+                let _ = sender.try_send(Ok(chunk));
+            }
+            Ok(ChatAnswer::Stream(receiver))
+        })
+    }
+
+    fn report(&self, problem: &str) {
+        eprintln!("test model: {problem}");
+    }
+}
+
 /// A request this binding does not answer: the connection closes with nothing written.
 #[derive(Debug)]
 struct NoAnswer;
@@ -209,8 +280,37 @@ async fn answer(
     let path = head.uri.path();
     if let Some(control) = path.strip_prefix("/oml-test/v0/") {
         return Ok(match (&head.method, control) {
-            (&Method::GET, "controls") => {
-                respond(StatusCode::OK, Some(&json!({"controls": ["revoke"]})), None)
+            (&Method::GET, "controls") => respond(
+                StatusCode::OK,
+                Some(&json!({"controls": ["queue-hold", "revoke"]})),
+                None,
+            ),
+            (&Method::POST, "queue-hold") => {
+                let hold = serde_json::from_slice::<Value>(&bytes)
+                    .ok()
+                    .and_then(|body| {
+                        let wait = &body["estimated_wait_ms"];
+                        let estimated_wait_ms = match wait.as_u64() {
+                            Some(ms) => Some(ms),
+                            None if wait.is_null() => None,
+                            None => return None,
+                        };
+                        Some(Hold {
+                            position: body["position"].as_u64()?,
+                            estimated_wait_ms,
+                        })
+                    });
+                match hold {
+                    Some(hold) => {
+                        host.hold(Some(hold));
+                        respond(StatusCode::NO_CONTENT, None, None)
+                    }
+                    None => respond(StatusCode::BAD_REQUEST, None, None),
+                }
+            }
+            (&Method::DELETE, "queue-hold") => {
+                host.hold(None);
+                respond(StatusCode::NO_CONTENT, None, None)
             }
             (&Method::POST, "revoke") => {
                 let app = serde_json::from_slice::<Value>(&bytes)
@@ -233,21 +333,29 @@ async fn answer(
         .ok_or(NoAnswer)?;
     let path = head.uri.path_and_query().map_or("/", |p| p.as_str());
     let peer = Peer { app, addr: None };
-    match host
-        .handle(peer, head.method.as_str(), path, &bytes, now)
-        .reply
-    {
+    let options = RequestOptions::from_headers(text("oml-max-wait"), text("oml-queue-events"));
+    let handled = host.handle_with(peer, head.method.as_str(), path, options, &bytes, now);
+    if let Some(ticket) = handled.ticket {
+        let clock = oml_host::time::unix_now;
+        return Ok(answer_ticket(host, Arc::new(Echo), ticket, ChatLimits::default(), clock).await);
+    }
+    match handled.reply {
         Reply::NoAnswer => Err(NoAnswer),
         Reply::Answer {
             status,
             body,
             allow,
-            retry_after_secs: _,
-        } => Ok(respond(
-            StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-            body.as_ref(),
-            allow,
-        )),
+            retry_after_secs,
+        } => {
+            let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            let mut response = respond(status, body.as_ref(), allow);
+            if let Some(seconds) = retry_after_secs {
+                response
+                    .headers_mut()
+                    .insert(header::RETRY_AFTER, header::HeaderValue::from(seconds));
+            }
+            Ok(response)
+        }
     }
 }
 
@@ -264,7 +372,7 @@ pub async fn run(options: &Options) -> Result<(), String> {
         implementation_version: env!("CARGO_PKG_VERSION").to_owned(),
         models,
         max_request_bytes: 1024 * 1024,
-        serves_chat: false,
+        serves_chat: true,
         chat_slots: 1,
     };
     let host = Arc::new(Host::new(config, saved)?);

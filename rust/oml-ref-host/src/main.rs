@@ -1,13 +1,14 @@
 //! `oml-ref-host`: a reference Open Model Link host for the terminal.
 //!
 //! It pairs with apps, keeps their grants, serves the Core endpoints (spec 07 §7.1) and
-//! revokes. It serves no model yet: every capability is listed with the models its owner
-//! declared, and chat comes with the next version.
+//! revokes. With `--upstream` it also serves chat (04 §4.5), through a model server on this
+//! computer that the person who runs the host starts: the host runs no model itself.
 
 mod screen;
 mod state;
 #[cfg(feature = "test-binding")]
 mod test_mode;
+mod upstream;
 
 // The loopback test binding lets any program on this computer act as any app (see
 // conformance/README.md). It must never be in a build that people run as their host.
@@ -27,19 +28,23 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use oml_host::time::unix_now as now;
-use oml_host::{Approval, Host, HostConfig, Limits, PendingView, ServeLimits, Server};
+use oml_host::{Approval, Backend, Host, HostConfig, Limits, PendingView, ServeLimits, Server};
 use oml_proto::EndpointId;
 use oml_proto::display::clean;
 use oml_transport::Role;
 use tokio::sync::mpsc::Receiver;
 
 use state::StateFolder;
+use upstream::Upstream;
 
 const USAGE: &str = "\
 Usage:
   oml-ref-host run  --listen <ip:port> [--listen <ip:port>] [--state <folder>] [--name <name>]
+                    [--upstream http://127.0.0.1:<port>]
       Serve the paired apps. --listen names each local address to listen on; the host
-      listens nowhere else. While it runs, type a command and press Enter:
+      listens nowhere else. --upstream names a model server on this computer with an
+      OpenAI-compatible /v1/chat/completions; with it the host serves chat, one request
+      at a time. While it runs, type a command and press Enter:
         pair              show a new pairing offer
         list              list the paired apps
         revoke <app id>   end an app's grant and close its connections
@@ -68,6 +73,7 @@ enum Command {
         state: PathBuf,
         name: String,
         pair_at_once: bool,
+        upstream: Option<Upstream>,
     },
     List {
         state: PathBuf,
@@ -89,6 +95,7 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
     let mut listen = Vec::new();
     let mut state = PathBuf::from(".oml-host");
     let mut name = "Reference host".to_owned();
+    let mut upstream = None;
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         let mut value = |what: &str| rest.next().ok_or(format!("{arg} needs {what}"));
@@ -102,6 +109,9 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
             }
             "--state" => state = PathBuf::from(value("a folder")?),
             "--name" => name = value("a name")?.clone(),
+            "--upstream" => {
+                upstream = Some(Upstream::parse(value("a model server address")?)?);
+            }
             other if other.starts_with("--") => return Err(format!("unknown option {other}")),
             other => positional.push(other),
         }
@@ -112,8 +122,12 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
             state,
             name,
             pair_at_once: *command == "pair",
+            upstream,
         }),
         ["run" | "pair"] => Err("say where to listen: --listen <ip:port>".into()),
+        ["list" | "revoke", ..] if upstream.is_some() => {
+            Err("--upstream is for run and pair".into())
+        }
         ["list"] if listen.is_empty() => Ok(Command::List { state }),
         ["revoke", app] if listen.is_empty() => Ok(Command::Revoke {
             app: app
@@ -125,7 +139,12 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
     }
 }
 
-fn host_for(state: &StateFolder, host_id: EndpointId, name: &str) -> Result<Host, String> {
+fn host_for(
+    state: &StateFolder,
+    host_id: EndpointId,
+    name: &str,
+    serves_chat: bool,
+) -> Result<Host, String> {
     let config = HostConfig {
         host_id,
         name: name.to_owned(),
@@ -133,7 +152,7 @@ fn host_for(state: &StateFolder, host_id: EndpointId, name: &str) -> Result<Host
         implementation_version: env!("CARGO_PKG_VERSION").to_owned(),
         models: state.models()?,
         max_request_bytes: 1024 * 1024,
-        serves_chat: false,
+        serves_chat,
         chat_slots: 1,
     };
     Host::new(config, state.saved()?)
@@ -145,14 +164,14 @@ const NO_ENDPOINT: EndpointId = EndpointId::from_bytes([0; 32]);
 
 fn list(state: &Path) -> Result<(), String> {
     let state = StateFolder::open(state)?;
-    let host = host_for(&state, NO_ENDPOINT, "")?;
+    let host = host_for(&state, NO_ENDPOINT, "", false)?;
     print!("{}", screen::grants(&host.grants(now())));
     Ok(())
 }
 
 fn revoke(app: &EndpointId, state: &Path) -> Result<(), String> {
     let state = StateFolder::open(state)?;
-    let host = host_for(&state, NO_ENDPOINT, "")?;
+    let host = host_for(&state, NO_ENDPOINT, "", false)?;
     if !host.revoke(app, now()) {
         return Err(format!("no paired app has the id {app}"));
     }
@@ -302,6 +321,7 @@ async fn run(
     state: &Path,
     name: &str,
     pair_at_once: bool,
+    upstream: Option<Upstream>,
 ) -> Result<(), String> {
     let state = StateFolder::open(state)?;
     let key = state.key()?;
@@ -309,7 +329,12 @@ async fn run(
     if std::time::SystemTime::now() < std::time::UNIX_EPOCH {
         return Err("this computer's clock is set before 1970; set it and try again".into());
     }
-    let host = Arc::new(host_for(&state, oml_transport::id_of_key(&key), name)?);
+    let host = Arc::new(host_for(
+        &state,
+        oml_transport::id_of_key(&key),
+        name,
+        upstream.is_some(),
+    )?);
     let endpoint = oml_transport::bind(Role::Host, &key, listen)
         .await
         .map_err(|e| e.to_string())?;
@@ -337,7 +362,7 @@ async fn run(
         host.clone(),
         endpoint,
         ServeLimits::default(),
-        None,
+        upstream.map(|upstream| Arc::new(upstream) as Arc<dyn Backend>),
         on_change,
     );
 
@@ -474,7 +499,8 @@ fn main() -> ExitCode {
             state,
             name,
             pair_at_once,
-        } => runtime.block_on(run(listen, state, name, *pair_at_once)),
+            upstream,
+        } => runtime.block_on(run(listen, state, name, *pair_at_once, *upstream)),
         Command::List { state } => list(state),
         Command::Revoke { app, state } => revoke(app, state),
         #[cfg(feature = "test-binding")]
@@ -512,8 +538,19 @@ mod tests {
                 state: ".oml-host".into(),
                 name: "Desk".into(),
                 pair_at_once: true,
+                upstream: None,
             })
         );
+        let with_model = &["run", "--listen", "127.0.0.1:1", "--upstream"];
+        assert!(matches!(
+            parse_args(&args(
+                &[with_model, &["http://127.0.0.1:8080"][..]].concat()
+            )),
+            Ok(Command::Run {
+                upstream: Some(_),
+                ..
+            })
+        ));
         assert!(
             parse_args(&args(&["run"]))
                 .unwrap_err()
@@ -527,6 +564,14 @@ mod tests {
             &["revoke"],
             &["serve"],
             &["run", "--listen", "127.0.0.1:1", "--relay", "x"],
+            &[
+                "run",
+                "--listen",
+                "127.0.0.1:1",
+                "--upstream",
+                "http://192.168.1.9:8080",
+            ],
+            &["list", "--upstream", "http://127.0.0.1:8080"],
         ] {
             assert!(parse_args(&args(bad)).is_err(), "{bad:?}");
         }

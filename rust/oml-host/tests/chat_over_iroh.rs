@@ -10,8 +10,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use http::Method;
 use oml_client::{ChatEvent, Client, ClientError, HostConnection};
 use oml_host::{
-    Backend, BackendError, BackendFuture, ChatAnswer, ChatLimits, Grant, GrantCapability, Host,
-    HostConfig, Limits, Model, Saved, ServeLimits, Server,
+    Backend, BackendError, BackendFuture, ChatAnswer, ChatLimits, EmbeddingsFuture, Grant,
+    GrantCapability, Host, HostConfig, Limits, Model, Saved, ServeLimits, Server,
 };
 use oml_proto::error::ErrorType;
 use oml_transport::Role;
@@ -44,6 +44,17 @@ struct Fake {
 const SAYS: [&str; 3] = ["Hello", " there", "."];
 
 impl Backend for Fake {
+    fn embeddings(&self, request: Value) -> EmbeddingsFuture<'_> {
+        Box::pin(async move {
+            self.asked.lock().unwrap().push(request);
+            Ok(
+                json!({ "data": [{ "index": 0, "embedding": [0.25, 0.5, 1.0] }],
+                "model": "/home/someone/models/embed.gguf",
+                "usage": { "prompt_tokens": 2, "total_tokens": 2 } }),
+            )
+        })
+    }
+
     fn chat(&self, request: Value) -> BackendFuture<'_> {
         Box::pin(async move {
             self.asked.lock().unwrap().push(request.clone());
@@ -123,12 +134,20 @@ fn grant_for(client: &Client, limits: Limits) -> Grant {
         grant_id: "g".into(),
         app_id: client.id().to_string(),
         manifest: json!({ "oml": "0.1", "app": { "name": "Test App" }, "purpose": "Tests.",
-            "capabilities": [{ "id": "writer", "type": "chat", "purpose": "Writes." }] }),
-        capabilities: vec![GrantCapability {
-            id: "writer".into(),
-            kind: "chat".into(),
-            models: vec!["small".into()],
-        }],
+            "capabilities": [{ "id": "writer", "type": "chat", "purpose": "Writes." },
+                { "id": "search", "type": "embeddings", "purpose": "Searches." }] }),
+        capabilities: vec![
+            GrantCapability {
+                id: "writer".into(),
+                kind: "chat".into(),
+                models: vec!["small".into()],
+            },
+            GrantCapability {
+                id: "search".into(),
+                kind: "embeddings".into(),
+                models: vec!["embed".into()],
+            },
+        ],
         limits,
         created_at: now(),
         expires_at: None,
@@ -142,8 +161,9 @@ async fn start(limits: ServeLimits, slots: usize, grants: Vec<Grant>) -> Running
         .await
         .unwrap();
     let addrs = endpoint.bound_sockets();
-    let models: Vec<Model> =
-        serde_json::from_value(json!([{ "id": "small", "type": "chat" }])).unwrap();
+    let models: Vec<Model> = serde_json::from_value(json!([{ "id": "small", "type": "chat" },
+            { "id": "embed", "type": "embeddings" }]))
+    .unwrap();
     let host_id = oml_transport::id_of(&endpoint);
     let config = HostConfig {
         host_id,
@@ -269,6 +289,26 @@ async fn an_app_chats_whole_and_streamed() {
     assert_eq!(text, "Hello there.");
     assert_eq!(usage["total_tokens"], 7);
     assert_eq!(feedback, 0);
+
+    // Embeddings, under the capability for them.
+    let texts = json!({ "model": "search", "input": "hello", "dimensions": 3 });
+    let embedded = connection
+        .call(Method::POST, "/v1/embeddings", Some(&texts))
+        .await
+        .unwrap()
+        .json;
+    assert_eq!(embedded["model"], "embed");
+    assert_eq!(embedded["data"][0]["embedding"], json!([0.25, 0.5, 1.0]));
+    let sized = json!({ "model": "search", "input": "hello", "dimensions": 4 });
+    let error = connection
+        .call(Method::POST, "/v1/embeddings", Some(&sized))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        kind(&error),
+        Some(ErrorType::UnsupportedParameter),
+        "{error:?}"
+    );
 
     // A request the grant doesn't cover never reaches the model server.
     let asked_before = running.fake.asked.lock().unwrap().len();
@@ -566,6 +606,11 @@ async fn a_waiting_request_ends_when_its_grant_does() {
                 .await
         })
     };
+    let started = Instant::now();
+    while running.fake.asked.lock().unwrap().is_empty() {
+        assert!(started.elapsed() < Duration::from_secs(5));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     let mut waiting = connection.chat_stream(&ask(), None).await.unwrap();
     assert!(matches!(
         waiting.next().await.unwrap(),

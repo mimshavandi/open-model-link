@@ -1,5 +1,5 @@
-//! Running an accepted chat request: its turn in the queue, the model server, and the
-//! answer as the app gets it, whole or streamed (spec 04 §4.4, §4.5; 05 §5.1).
+//! Running an accepted chat or embeddings request: its turn in the queue, the model server,
+//! and the answer as the app gets it, whole or streamed (spec 04 §4.4 to §4.6; 05 §5.1).
 //!
 //! The model server is behind [`Backend`], which the embedding program implements. Nothing
 //! a backend says reaches the app as it is: answers are rebuilt from the fields the API
@@ -17,8 +17,8 @@ use oml_transport::{Body, BodySender};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use crate::chat::{Chunks, completion};
-use crate::host::{ChatTicket, Host, Turn};
+use crate::chat::{ChatPlan, Chunks, EmbeddingsPlan, completion, embeddings};
+use crate::host::{Host, Planned, Ticket, Turn};
 
 /// Why a backend gave no answer. The text is for the person who runs the host; apps never
 /// see it.
@@ -45,15 +45,28 @@ pub enum ChatAnswer {
 pub type BackendFuture<'a> =
     Pin<Box<dyn Future<Output = Result<ChatAnswer, BackendError>> + Send + 'a>>;
 
-/// The model server. `request` is an OpenAI-shaped chat request the host has checked, with
+pub type EmbeddingsFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Value, BackendError>> + Send + 'a>>;
+
+/// The model server. For chat, `request` is an OpenAI-shaped chat request the host has checked, with
 /// `model` a model id of the host; `stream: true` in it asks for [`ChatAnswer::Stream`].
 /// When the returned future or the stream is dropped, the work is cancelled and the backend
 /// must stop it.
 pub trait Backend: Send + Sync + 'static {
     fn chat(&self, request: Value) -> BackendFuture<'_>;
+
+    /// `request` is an OpenAI-shaped embeddings request with `model` a model id of the
+    /// host, `input` a text or an array of texts, and `encoding_format: "float"`. The
+    /// answer is OpenAI's embedding list.
+    fn embeddings(&self, request: Value) -> EmbeddingsFuture<'_>;
+
+    /// Called with each problem of the model server that made the host answer an app with
+    /// an error. The app is told only that the model is unavailable or that the host
+    /// failed, so this is where the person who runs the host learns why.
+    fn report(&self, _problem: &str) {}
 }
 
-/// Time limits for one chat request.
+/// Time limits for one request to the model server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChatLimits {
     /// The longest a request waits for its turn.
@@ -62,7 +75,7 @@ pub struct ChatLimits {
     pub start: Duration,
     /// The longest silence between two chunks.
     pub idle: Duration,
-    /// How long the model server has for an answer that is not streamed.
+    /// How long the model server has for an answer that is not streamed, and for embeddings.
     pub whole: Duration,
     /// How long the app has to take a chunk. An app that stops reading is cancelled.
     pub write: Duration,
@@ -122,7 +135,28 @@ fn failed() -> ApiError {
     ApiError::new(ErrorType::Internal, "The host failed to run the model.")
 }
 
-fn backend_error(error: &BackendError) -> ApiError {
+fn revoked() -> ApiError {
+    ApiError::new(
+        ErrorType::GrantRevoked,
+        "This app is no longer paired with this computer.",
+    )
+}
+
+/// Resolves when the request is no longer the host's: its app's grant ended.
+async fn gone(host: &Host, id: &str) {
+    loop {
+        tokio::select! {
+            () = host.queue_changed() => {}
+            () = tokio::time::sleep(Duration::from_millis(250)) => {}
+        }
+        if host.turn(id) == Turn::Gone {
+            return;
+        }
+    }
+}
+
+fn backend_error(backend: &dyn Backend, error: &BackendError) -> ApiError {
+    backend.report(&error.to_string());
     match error {
         BackendError::Unavailable(_) => unavailable("model_server_unavailable"),
         BackendError::Failed(_) => failed(),
@@ -143,12 +177,7 @@ async fn wait_for_turn(
     loop {
         match host.turn(id) {
             Turn::Start => return Ok(()),
-            Turn::Gone => {
-                return Err(Some(ApiError::new(
-                    ErrorType::GrantRevoked,
-                    "This app is no longer paired with this computer.",
-                )));
-            }
+            Turn::Gone => return Err(Some(revoked())),
             Turn::Wait {
                 position,
                 estimated_wait_ms,
@@ -216,29 +245,38 @@ async fn send_error(sender: &BodySender, limits: &ChatLimits, error: &ApiError) 
     send(sender, limits, format!("data: {}\n\n", error.to_json())).await;
 }
 
-/// Passes the model server's chunks on until the answer ends, the app goes, or a limit is
-/// missed. Dropping `chunks` at the end cancels what the model server still does.
+/// Passes the model server's chunks on until the answer ends, the app goes, its grant ends,
+/// or a limit is missed. Dropping `chunks` at the end cancels what the model server still
+/// does.
 async fn pump(
     sender: BodySender,
     mut chunks: ChunkStream,
     mut rebuild: Chunks,
     limits: ChatLimits,
-    _place: Place,
+    backend: Arc<dyn Backend>,
+    place: Place,
 ) {
     let mut wait = limits.start;
     loop {
         let next = tokio::select! {
             () = sender.closed() => return,
+            () = gone(&place.host, &place.id) => {
+                return send_error(&sender, &limits, &revoked()).await;
+            }
             next = tokio::time::timeout(wait, chunks.recv()) => next,
         };
         match next {
-            Err(_) => return send_error(&sender, &limits, &unavailable("no_answer_in_time")).await,
+            Err(_) => {
+                backend.report("the model server sent nothing for too long");
+                return send_error(&sender, &limits, &unavailable("no_answer_in_time")).await;
+            }
             Ok(None) => {
                 send(&sender, &limits, "data: [DONE]\n\n".to_owned()).await;
                 return;
             }
             Ok(Some(Err(error))) => {
-                return send_error(&sender, &limits, &backend_error(&error)).await;
+                let error = backend_error(backend.as_ref(), &error);
+                return send_error(&sender, &limits, &error).await;
             }
             Ok(Some(Ok(chunk))) => {
                 let line = format!("data: {}\n\n", rebuild.next(&chunk));
@@ -251,41 +289,98 @@ async fn pump(
     }
 }
 
-/// Asks the backend, within `within`.
-async fn ask(
+/// Waits for the backend's `answer`, within `within`, for as long as the request is the
+/// host's.
+async fn ask<T>(
+    place: &Place,
     backend: &dyn Backend,
-    request: Value,
+    answer: impl Future<Output = Result<T, BackendError>>,
     within: Duration,
-) -> Result<ChatAnswer, ApiError> {
-    match tokio::time::timeout(within, backend.chat(request)).await {
-        Err(_) => Err(unavailable("no_answer_in_time")),
-        Ok(Err(error)) => Err(backend_error(&error)),
+) -> Result<T, ApiError> {
+    let asked = tokio::select! {
+        () = gone(&place.host, &place.id) => return Err(revoked()),
+        asked = tokio::time::timeout(within, answer) => asked,
+    };
+    match asked {
+        Err(_) => {
+            backend.report("the model server did not answer in time");
+            Err(unavailable("no_answer_in_time"))
+        }
+        Ok(Err(error)) => Err(backend_error(backend, &error)),
         Ok(Ok(answer)) => Ok(answer),
     }
 }
 
-/// Runs the chat request of `ticket` and gives the response to write. `now` reads the
-/// clock, in Unix seconds.
+fn json_response(body: &Value) -> Response<Body> {
+    let mut response = Response::new(Body::full(Bytes::from(body.to_string())));
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_static("application/json"),
+    );
+    response
+}
+
+/// Runs the request of `ticket` and gives the response to write. `now` reads the clock, in
+/// Unix seconds.
 ///
 /// A request that can start at once, or that didn't ask for queue feedback, gets its
 /// response when the model server has begun to answer, so a failure before that is an
 /// ordinary error response. A streamed request that waits and asked for feedback gets a
 /// `200` at once, with the feedback in the stream.
-pub async fn answer_chat(
+pub async fn answer_ticket(
     host: Arc<Host>,
     backend: Arc<dyn Backend>,
-    ticket: ChatTicket,
+    ticket: Ticket,
     limits: ChatLimits,
     now: fn() -> u64,
 ) -> Response<Body> {
     let place = Place {
-        host: host.clone(),
+        host,
         id: ticket.id.clone(),
     };
-    let plan = ticket.plan;
+    match ticket.plan {
+        Planned::Chat(plan) => {
+            answer_chat(place, backend, plan, ticket.queue_events, limits, now).await
+        }
+        Planned::Embeddings(plan) => answer_embeddings(place, backend, plan, limits).await,
+    }
+}
+
+async fn answer_embeddings(
+    place: Place,
+    backend: Arc<dyn Backend>,
+    plan: EmbeddingsPlan,
+    limits: ChatLimits,
+) -> Response<Body> {
+    if let Err(error) = wait_for_turn(&place.host, &place.id, &limits, None).await {
+        return error_response(&error.unwrap_or_else(failed));
+    }
+    let asking = backend.embeddings(plan.request.clone());
+    match ask(&place, backend.as_ref(), asking, limits.whole).await {
+        Err(error) => error_response(&error),
+        Ok(answer) => match embeddings(&answer, &plan) {
+            Ok(Ok(answer)) => json_response(&answer),
+            Ok(Err(error)) => error_response(&error),
+            Err(problem) => {
+                backend.report(&problem.to_string());
+                error_response(&failed())
+            }
+        },
+    }
+}
+
+async fn answer_chat(
+    place: Place,
+    backend: Arc<dyn Backend>,
+    plan: ChatPlan,
+    queue_events: bool,
+    limits: ChatLimits,
+    now: fn() -> u64,
+) -> Response<Body> {
+    let host = place.host.clone();
     let rebuild = Chunks::new(&plan.model, now());
 
-    if plan.stream && ticket.queue_events && host.turn(&place.id) != Turn::Start {
+    if plan.stream && queue_events && host.turn(&place.id) != Turn::Start {
         let (sender, response) = sse_head();
         tokio::spawn(async move {
             let waited = tokio::select! {
@@ -299,13 +394,16 @@ pub async fn answer_chat(
             }
             let asked = tokio::select! {
                 () = sender.closed() => return,
-                asked = ask(backend.as_ref(), plan.request, limits.start) => asked,
+                asked = ask(&place, backend.as_ref(), backend.chat(plan.request), limits.start) => asked,
             };
             match asked {
                 Ok(ChatAnswer::Stream(chunks)) => {
-                    pump(sender, chunks, rebuild, limits, place).await;
+                    pump(sender, chunks, rebuild, limits, backend, place).await;
                 }
-                Ok(ChatAnswer::Whole(_)) => send_error(&sender, &limits, &failed()).await,
+                Ok(ChatAnswer::Whole(_)) => {
+                    backend.report(WRONG_FORM);
+                    send_error(&sender, &limits, &failed()).await;
+                }
                 Err(error) => send_error(&sender, &limits, &error).await,
             }
         });
@@ -320,28 +418,27 @@ pub async fn answer_chat(
     } else {
         limits.whole
     };
-    match (
-        ask(backend.as_ref(), plan.request, within).await,
-        plan.stream,
-    ) {
+    let asked = ask(&place, backend.as_ref(), backend.chat(plan.request), within).await;
+    match (asked, plan.stream) {
         (Err(error), _) => error_response(&error),
         (Ok(ChatAnswer::Stream(chunks)), true) => {
             let (sender, response) = sse_head();
-            tokio::spawn(pump(sender, chunks, rebuild, limits, place));
+            tokio::spawn(pump(sender, chunks, rebuild, limits, backend, place));
             response
         }
         (Ok(ChatAnswer::Whole(answer)), false) => match completion(&answer, &plan.model, now()) {
-            Ok(answer) => {
-                let mut response = Response::new(Body::full(Bytes::from(answer.to_string())));
-                response.headers_mut().insert(
-                    header::CONTENT_TYPE,
-                    header::HeaderValue::from_static("application/json"),
-                );
-                response
+            Ok(answer) => json_response(&answer),
+            Err(problem) => {
+                backend.report(&problem.to_string());
+                error_response(&failed())
             }
-            Err(_) => error_response(&failed()),
         },
-        // The backend answered in the other form than the one asked for.
-        (Ok(_), _) => error_response(&failed()),
+        (Ok(_), _) => {
+            backend.report(WRONG_FORM);
+            error_response(&failed())
+        }
     }
 }
+
+const WRONG_FORM: &str =
+    "the model server answered in the other form (whole or streamed) than the one asked for";
