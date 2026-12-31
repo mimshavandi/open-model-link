@@ -2249,6 +2249,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "oml-host"
+version = "0.1.0"
+dependencies = [
+ "oml-proto",
+ "rand",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.27",
+]
+
+[[package]]
 name = "oml-proto"
 version = "0.1.0"
 dependencies = [

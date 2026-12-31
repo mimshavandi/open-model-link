@@ -1,0 +1,802 @@
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Mutex;
+
+use oml_proto::EndpointId;
+use oml_proto::error::{ApiError, ErrorType};
+use oml_proto::manifest::{self, MAX_PAIR_BODY_BYTES, Manifest, V01_TYPES};
+use oml_proto::offer::{Offer, PairingSecret};
+use oml_proto::pairing::{CheckPhrase, ManifestDigest, format_nonce, verify_proof};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::models::{Match, Model, meets, not_understood};
+use crate::time::rfc3339;
+
+/// How long an ended grant's app id is kept, so that the app is told `grant_revoked` (01
+/// §1.6: at least 24 hours, at most 30 days). This crate keeps it for the minimum.
+pub const ENDED_KEEP_SECS: u64 = 24 * 60 * 60;
+/// A pending request expires this long after its offer (01 §1.3 step 7).
+const PENDING_AFTER_OFFER_SECS: u64 = 5 * 60;
+/// How long the outcome of a pairing stays readable after the request expires.
+const OUTCOME_KEEP_SECS: u64 = 60 * 60;
+/// Wrong proofs allowed per minute, per app key and per network address (01 §1.3 step 3).
+const WRONG_PROOFS_PER_MINUTE: usize = 5;
+/// Offers that can be open at once.
+const MAX_OFFERS: usize = 8;
+
+/// The per-app limits (05 §5.4).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Limits {
+    pub requests_per_minute: u64,
+    pub max_concurrent_requests: u64,
+    pub max_queued_jobs: u64,
+    pub max_job_segments: u64,
+    pub max_job_hours: f64,
+    pub long_jobs_window: Value,
+    pub run_on_battery: bool,
+}
+
+impl Default for Limits {
+    /// Modest limits for a host with no jobs.
+    fn default() -> Self {
+        Self {
+            requests_per_minute: 60,
+            max_concurrent_requests: 2,
+            max_queued_jobs: 0,
+            max_job_segments: 0,
+            max_job_hours: 0.0,
+            long_jobs_window: json!("any_time"),
+            run_on_battery: false,
+        }
+    }
+}
+
+/// What the embedding program tells the host about itself.
+#[derive(Debug, Clone)]
+pub struct HostConfig {
+    pub host_id: EndpointId,
+    /// The name shown to people, for example the computer's name.
+    pub name: String,
+    pub implementation_name: String,
+    pub implementation_version: String,
+    pub models: Vec<Model>,
+    /// The largest request body the host reads.
+    pub max_request_bytes: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GrantCapability {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub models: Vec<String>,
+}
+
+/// A grant (01 §1.5), with the manifest the user approved.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Grant {
+    pub grant_id: String,
+    /// The app's endpoint id, 64 lowercase hex digits.
+    pub app_id: String,
+    pub manifest: Value,
+    pub capabilities: Vec<GrantCapability>,
+    pub limits: Limits,
+    /// Unix seconds.
+    pub created_at: u64,
+    pub expires_at: Option<u64>,
+}
+
+impl Grant {
+    fn api(&self, host_id: &EndpointId) -> Value {
+        json!({
+            "grant_id": self.grant_id,
+            "app_id": self.app_id,
+            "host_id": host_id.to_string(),
+            "manifest_digest": ManifestDigest::of(&self.manifest).to_string(),
+            "capabilities": self.capabilities,
+            "limits": self.limits,
+            "created_at": rfc3339(self.created_at),
+            "expires_at": self.expires_at.map(rfc3339),
+            "pending_manifest": null,
+        })
+    }
+}
+
+/// What the host keeps across restarts: the grants, and for each ended grant its app id and
+/// end time and nothing else (01 §1.6).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Saved {
+    pub grants: Vec<Grant>,
+    pub ended: Vec<(String, u64)>,
+}
+
+/// Who sent a request: the endpoint id the transport authenticated, and the network address
+/// where the transport saw the peer itself.
+#[derive(Debug, Clone, Copy)]
+pub struct Peer {
+    pub app: EndpointId,
+    pub addr: Option<IpAddr>,
+}
+
+/// The host's answer to one request.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Reply {
+    /// Write this response.
+    Answer {
+        status: u16,
+        body: Option<Value>,
+        allow: Option<&'static str>,
+    },
+    /// Close the connection at once, without an answer (02 §2.6).
+    NoAnswer,
+}
+
+/// The answer, and what the embedding program must do besides writing it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Handled {
+    pub reply: Reply,
+    /// Close this app's connections once the answer is written: its grant has ended.
+    pub close_connections: bool,
+    /// [`Host::saved`] differs from before this call; write it down.
+    pub state_changed: bool,
+}
+
+/// One capability of a pending request, for the approval screen (01 §1.4).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingCapability {
+    /// As the manifest has it: `id`, `type`, `purpose`, `required`, `constraints`.
+    pub declared: Value,
+    /// The host's models that meet every constraint. Only these may be bound.
+    pub models: Vec<Model>,
+    /// Constraints this host doesn't understand; with any, no model matches (03 §3.3).
+    pub not_understood: Vec<String>,
+}
+
+/// A pairing request waiting for the user (01 §1.4). The manifest's text is declared by the
+/// app and not verified: clean it with `oml_proto::display::clean` before showing it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingView {
+    pub pending_id: String,
+    pub app_id: EndpointId,
+    pub phrase: CheckPhrase,
+    pub manifest: Value,
+    pub capabilities: Vec<PendingCapability>,
+    /// Unix seconds.
+    pub expires_at: u64,
+}
+
+/// The user's decision to approve.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Approval {
+    /// Each approved capability id with the model ids bound to it, possibly none. A
+    /// capability left out is refused.
+    pub capabilities: BTreeMap<String, Vec<String>>,
+    pub limits: Limits,
+    /// Unix seconds; `None` for no expiry.
+    pub expires_at: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum DecideError {
+    #[error("no pairing request with that id is waiting")]
+    NotWaiting,
+    #[error("the manifest has no capability {0}")]
+    NoSuchCapability(String),
+    #[error("the model {model} does not meet the constraints of {capability}")]
+    ModelDoesNotMatch { capability: String, model: String },
+}
+
+struct OpenOffer {
+    secret: PairingSecret,
+    expires_at: u64,
+    used: bool,
+}
+
+enum Outcome {
+    Waiting,
+    Approved,
+    Refused,
+}
+
+struct Pending {
+    id: String,
+    app: EndpointId,
+    manifest: Manifest,
+    nonce: [u8; 16],
+    expires_at: u64,
+    outcome: Outcome,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+enum Sender {
+    App(EndpointId),
+    Addr(IpAddr),
+}
+
+#[derive(Default)]
+struct State {
+    offers: Vec<OpenOffer>,
+    pending: Vec<Pending>,
+    grants: HashMap<EndpointId, Grant>,
+    ended: HashMap<EndpointId, u64>,
+    wrong_proofs: HashMap<Sender, VecDeque<u64>>,
+    /// Apps whose grants ran out, not yet handed to the embedding program.
+    expired: Vec<EndpointId>,
+}
+
+/// The host's state. See the crate documentation.
+pub struct Host {
+    config: HostConfig,
+    state: Mutex<State>,
+}
+
+fn random_id() -> String {
+    rand::random::<[u8; 16]>()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn answer(status: u16, body: Value) -> Reply {
+    Reply::Answer {
+        status,
+        body: Some(body),
+        allow: None,
+    }
+}
+
+fn refuse(kind: ErrorType, message: &str) -> Reply {
+    let error = ApiError::new(kind, message);
+    answer(error.status(), error.to_json())
+}
+
+impl State {
+    /// Drops what has run out. Returns whether the saved state changed.
+    fn sweep(&mut self, now: u64) -> bool {
+        self.offers.retain(|offer| offer.expires_at > now);
+        self.pending
+            .retain(|p| p.expires_at + OUTCOME_KEEP_SECS > now);
+        for times in self.wrong_proofs.values_mut() {
+            while times.front().is_some_and(|t| t + 60 <= now) {
+                times.pop_front();
+            }
+        }
+        self.wrong_proofs.retain(|_, times| !times.is_empty());
+        let forgotten = self.ended.len();
+        self.ended
+            .retain(|_, ended_at| *ended_at + ENDED_KEEP_SECS > now);
+        let expired: Vec<EndpointId> = self
+            .grants
+            .iter()
+            .filter(|(_, g)| g.expires_at.is_some_and(|t| t <= now))
+            .map(|(app, _)| *app)
+            .collect();
+        for app in &expired {
+            self.end(app, now);
+        }
+        let changed = !expired.is_empty() || self.ended.len() != forgotten;
+        self.expired.extend(expired);
+        changed
+    }
+
+    /// Ends a grant (01 §1.6): the grant and everything held for it go; the app id and the
+    /// end time stay.
+    fn end(&mut self, app: &EndpointId, now: u64) -> bool {
+        if self.grants.remove(app).is_none() {
+            return false;
+        }
+        self.pending.retain(|p| p.app != *app);
+        self.ended.insert(*app, now);
+        true
+    }
+}
+
+impl Host {
+    /// Starts from what was saved. A saved entry that can't be read is an error, not skipped.
+    pub fn new(config: HostConfig, saved: Saved) -> Result<Self, String> {
+        let mut state = State::default();
+        for grant in saved.grants {
+            let app: EndpointId = grant
+                .app_id
+                .parse()
+                .map_err(|_| format!("a saved grant has the app id {:?}", grant.app_id))?;
+            state.grants.insert(app, grant);
+        }
+        for (app_id, ended_at) in saved.ended {
+            let app: EndpointId = app_id
+                .parse()
+                .map_err(|_| format!("a saved ended grant has the app id {app_id:?}"))?;
+            state.ended.insert(app, ended_at);
+        }
+        Ok(Self {
+            config,
+            state: Mutex::new(state),
+        })
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        // A panic while the lock was held leaves the state as it was at that moment; every
+        // change below is made in one step, so it is still consistent.
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// What to write down so that a restart keeps the grants.
+    pub fn saved(&self) -> Saved {
+        let state = self.state();
+        let mut grants: Vec<Grant> = state.grants.values().cloned().collect();
+        grants.sort_by(|a, b| a.app_id.cmp(&b.app_id));
+        let mut ended: Vec<(String, u64)> = state
+            .ended
+            .iter()
+            .map(|(app, at)| (app.to_string(), *at))
+            .collect();
+        ended.sort();
+        Saved { grants, ended }
+    }
+
+    /// Makes a pairing offer valid for `ttl_secs` (01 §1.2 suggests 10 minutes), reachable at
+    /// `addrs`. `None` when too many offers are open already.
+    pub fn new_offer(&self, now: u64, ttl_secs: u64, addrs: Vec<SocketAddr>) -> Option<Offer> {
+        let mut state = self.state();
+        state.sweep(now);
+        if state.offers.len() >= MAX_OFFERS {
+            return None;
+        }
+        let secret = PairingSecret::from_bytes(rand::random());
+        let expires_at = now + ttl_secs;
+        state.offers.push(OpenOffer {
+            secret: secret.clone(),
+            expires_at,
+            used: false,
+        });
+        Some(Offer {
+            host_id: self.config.host_id,
+            secret,
+            expires_at,
+            addrs,
+            relay: None,
+            name: Some(self.config.name.clone()),
+        })
+    }
+
+    /// The user cancels every open offer (01 §1.2).
+    pub fn cancel_offers(&self) {
+        self.state().offers.clear();
+    }
+
+    /// Whether a connection from `app` is kept at all (02 §2.6). False means: close it at
+    /// once, without an answer.
+    pub fn admits(&self, app: &EndpointId, now: u64) -> bool {
+        let mut state = self.state();
+        state.sweep(now);
+        state.grants.contains_key(app)
+            || state.ended.contains_key(app)
+            || !state.offers.is_empty()
+            || state.pending.iter().any(|p| p.app == *app)
+    }
+
+    /// Answers one request. `path` may carry a query, which is ignored.
+    pub fn handle(&self, peer: Peer, method: &str, path: &str, body: &[u8], now: u64) -> Handled {
+        let mut state = self.state();
+        let mut state_changed = state.sweep(now);
+        let mut close_connections = false;
+        let path = path.split('?').next().unwrap_or_default();
+        let pending_id = path
+            .strip_prefix("/oml/v0/pair/")
+            .filter(|id| !id.is_empty() && !id.contains('/'));
+
+        let reply = 'reply: {
+            if !state.grants.contains_key(&peer.app) {
+                let may_pair = match pending_id {
+                    Some(id) => state
+                        .pending
+                        .iter()
+                        .any(|p| p.app == peer.app && p.id == id),
+                    None => path == "/oml/v0/pair" && !state.offers.is_empty(),
+                };
+                if !may_pair {
+                    if state.ended.contains_key(&peer.app) {
+                        close_connections = true;
+                        break 'reply refuse(
+                            ErrorType::GrantRevoked,
+                            "This app is no longer paired with this computer.",
+                        );
+                    }
+                    break 'reply Reply::NoAnswer;
+                }
+            }
+            let allowed: &'static str = match path {
+                "/oml/v0/pair" => "POST",
+                "/oml/v0/grant" => "GET, DELETE",
+                "/oml/v0/host" | "/oml/v0/capabilities" | "/oml/v0/queue" | "/v1/models" => "GET",
+                _ if pending_id.is_some() => "GET, DELETE",
+                _ => {
+                    break 'reply refuse(
+                        ErrorType::UnknownEndpoint,
+                        "This host doesn't serve that path.",
+                    );
+                }
+            };
+            if !allowed.split(", ").any(|m| m == method) {
+                let error = ApiError::new(
+                    ErrorType::MethodNotAllowed,
+                    "That path doesn't take this method.",
+                );
+                break 'reply Reply::Answer {
+                    status: error.status(),
+                    body: Some(error.to_json()),
+                    allow: Some(allowed),
+                };
+            }
+            let limit = if path == "/oml/v0/pair" {
+                MAX_PAIR_BODY_BYTES
+            } else {
+                self.config.max_request_bytes
+            };
+            if body.len() > limit {
+                break 'reply refuse(ErrorType::PayloadTooLarge, "The request body is too large.");
+            }
+            match (method, path) {
+                ("POST", "/oml/v0/pair") => self.pair(&mut state, peer, body, now),
+                ("GET", _) if pending_id.is_some() => {
+                    self.pair_state(&state, &peer.app, pending_id.unwrap_or_default(), now)
+                }
+                ("DELETE", _) if pending_id.is_some() => {
+                    state
+                        .pending
+                        .retain(|p| !(p.app == peer.app && Some(p.id.as_str()) == pending_id));
+                    Reply::Answer {
+                        status: 204,
+                        body: None,
+                        allow: None,
+                    }
+                }
+                ("GET", "/oml/v0/host") => answer(200, self.host_info()),
+                ("GET", "/oml/v0/grant") => {
+                    answer(200, state.grants[&peer.app].api(&self.config.host_id))
+                }
+                ("DELETE", "/oml/v0/grant") => {
+                    state.end(&peer.app, now);
+                    state_changed = true;
+                    close_connections = true;
+                    Reply::Answer {
+                        status: 204,
+                        body: None,
+                        allow: None,
+                    }
+                }
+                ("GET", "/oml/v0/capabilities") => {
+                    answer(200, self.capabilities(&state.grants[&peer.app]))
+                }
+                ("GET", "/oml/v0/queue") => {
+                    answer(200, json!({ "host_state": "idle", "items": [] }))
+                }
+                ("GET", "/v1/models") => {
+                    let mut ids: Vec<&String> = state.grants[&peer.app]
+                        .capabilities
+                        .iter()
+                        .flat_map(|c| &c.models)
+                        .collect();
+                    ids.sort();
+                    ids.dedup();
+                    let data: Vec<Value> = ids
+                        .iter()
+                        .map(|id| json!({ "id": id, "object": "model" }))
+                        .collect();
+                    answer(200, json!({ "object": "list", "data": data }))
+                }
+                _ => refuse(
+                    ErrorType::Internal,
+                    "The host has no handler for a path it lists.",
+                ),
+            }
+        };
+        Handled {
+            reply,
+            close_connections,
+            state_changed,
+        }
+    }
+
+    /// `POST /oml/v0/pair`: the checks of 01 §1.3 step 3, in that order.
+    fn pair(&self, state: &mut State, peer: Peer, body: &[u8], now: u64) -> Reply {
+        let senders = || {
+            [Some(Sender::App(peer.app)), peer.addr.map(Sender::Addr)]
+                .into_iter()
+                .flatten()
+        };
+        let oldest = senders()
+            .filter_map(|s| state.wrong_proofs.get(&s))
+            .filter(|t| t.len() >= WRONG_PROOFS_PER_MINUTE)
+            .filter_map(|t| t.front().copied())
+            .min();
+        if let Some(oldest) = oldest {
+            let error = ApiError::new(
+                ErrorType::RateLimited,
+                "Too many wrong pairing attempts. Wait a minute.",
+            )
+            .with_detail("limit", "pairing_attempts")
+            .with_detail("retry_after_ms", (oldest + 60).saturating_sub(now) * 1000);
+            return answer(error.status(), error.to_json());
+        }
+        // Read as I-JSON first, so that the manifest has one meaning before its proof is
+        // checked. A body that isn't even that can't carry a proof of anything.
+        let Ok(request) = manifest::parse_i_json(body) else {
+            return refuse(
+                ErrorType::InvalidRequest,
+                "The pairing request is not I-JSON.",
+            );
+        };
+        let fields = request.as_object();
+        let (Some(declared), Some(proof)) = (
+            request.get("manifest"),
+            request.get("proof").and_then(Value::as_str),
+        ) else {
+            return refuse(
+                ErrorType::InvalidRequest,
+                "A pairing request has a manifest and a proof.",
+            );
+        };
+        if fields.is_some_and(|f| f.len() != 2) {
+            return refuse(
+                ErrorType::InvalidRequest,
+                "A pairing request has only a manifest and a proof.",
+            );
+        }
+        let digest = ManifestDigest::of(declared);
+        // Every open offer is tried, so that the time taken doesn't say which one matched.
+        let mut matched = None;
+        for (index, offer) in state.offers.iter().enumerate() {
+            if verify_proof(
+                &offer.secret,
+                &self.config.host_id,
+                &peer.app,
+                &digest,
+                proof,
+            ) {
+                matched = Some(index);
+            }
+        }
+        let Some(index) = matched else {
+            for sender in senders() {
+                state.wrong_proofs.entry(sender).or_default().push_back(now);
+            }
+            return refuse(
+                ErrorType::PairingFailed,
+                "The pairing code is wrong or no longer valid.",
+            );
+        };
+        if state.offers[index].used {
+            return refuse(
+                ErrorType::OfferUsed,
+                "This pairing code was already used, by this or another device.",
+            );
+        }
+        let text = serde_json::to_vec(declared).unwrap_or_default();
+        let manifest = match manifest::parse(&text, V01_TYPES) {
+            Ok(manifest) => manifest,
+            Err(e) => {
+                let error = ApiError::new(ErrorType::ManifestInvalid, e.message).with_param(e.path);
+                return answer(error.status(), error.to_json());
+            }
+        };
+        state.offers[index].used = true;
+        // One request per app at a time: a new one replaces what the app left waiting.
+        state
+            .pending
+            .retain(|p| !(p.app == peer.app && matches!(p.outcome, Outcome::Waiting)));
+        let pending = Pending {
+            id: random_id(),
+            app: peer.app,
+            manifest,
+            nonce: rand::random(),
+            expires_at: state.offers[index].expires_at + PENDING_AFTER_OFFER_SECS,
+            outcome: Outcome::Waiting,
+        };
+        let body = json!({ "pending_id": pending.id, "nonce_h": format_nonce(&pending.nonce), "expires_at": rfc3339(pending.expires_at) });
+        state.pending.push(pending);
+        answer(202, body)
+    }
+
+    fn pair_state(&self, state: &State, app: &EndpointId, id: &str, now: u64) -> Reply {
+        let Some(pending) = state.pending.iter().find(|p| p.app == *app && p.id == id) else {
+            return refuse(
+                ErrorType::UnknownEndpoint,
+                "No pairing request with that id.",
+            );
+        };
+        match pending.outcome {
+            Outcome::Refused => answer(200, json!({ "state": "refused" })),
+            Outcome::Approved => match state.grants.get(app) {
+                Some(grant) => answer(
+                    200,
+                    json!({ "state": "approved", "grant": grant.api(&self.config.host_id) }),
+                ),
+                None => refuse(
+                    ErrorType::GrantRevoked,
+                    "This app is no longer paired with this computer.",
+                ),
+            },
+            Outcome::Waiting if pending.expires_at <= now => {
+                answer(200, json!({ "state": "expired" }))
+            }
+            Outcome::Waiting => answer(200, json!({ "state": "pending" })),
+        }
+    }
+
+    fn host_info(&self) -> Value {
+        json!({
+            "name": self.config.name,
+            "implementation": { "name": self.config.implementation_name, "version": self.config.implementation_version },
+            "versions": ["0.1"],
+            "profiles": ["core"],
+            "relay": null,
+            "max_request_bytes": self.config.max_request_bytes,
+            // This host runs no jobs; the schema's smallest value.
+            "job_result_retention_seconds": 86_400,
+            "long_jobs_paused_reason": null,
+        })
+    }
+
+    fn capabilities(&self, grant: &Grant) -> Value {
+        let listed: Vec<Value> = grant
+            .capabilities
+            .iter()
+            .map(|capability| {
+                // A bound model the host no longer has can't serve (03 §3.6).
+                let models: Vec<Value> =
+                    self.config.models.iter().filter(|m| capability.models.contains(&m.id)).map(Model::listed).collect();
+                let status = if models.is_empty() { "missing" } else { "ready" };
+                json!({ "id": capability.id, "type": capability.kind, "status": status, "models": models })
+            })
+            .collect();
+        json!({ "capabilities": listed })
+    }
+
+    fn view(&self, pending: &Pending) -> PendingView {
+        let manifest = pending.manifest.value();
+        let capabilities = manifest["capabilities"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|declared| {
+                let not_understood = not_understood(declared);
+                let models = if not_understood.is_empty() {
+                    self.config
+                        .models
+                        .iter()
+                        .filter(|m| meets(m, declared) == Match::Meets)
+                        .cloned()
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                PendingCapability {
+                    declared: declared.clone(),
+                    models,
+                    not_understood,
+                }
+            })
+            .collect();
+        PendingView {
+            pending_id: pending.id.clone(),
+            app_id: pending.app,
+            phrase: CheckPhrase::new(&self.config.host_id, &pending.app, &pending.nonce),
+            manifest: manifest.clone(),
+            capabilities,
+            expires_at: pending.expires_at,
+        }
+    }
+
+    /// The pairing requests waiting for the user.
+    pub fn pending(&self, now: u64) -> Vec<PendingView> {
+        let mut state = self.state();
+        state.sweep(now);
+        state
+            .pending
+            .iter()
+            .filter(|p| matches!(p.outcome, Outcome::Waiting) && p.expires_at > now)
+            .map(|p| self.view(p))
+            .collect()
+    }
+
+    /// The user approves. Only models that meet a capability's constraints can be bound to
+    /// it (03 §3.5). A grant the app already had is replaced.
+    pub fn approve(
+        &self,
+        pending_id: &str,
+        approval: Approval,
+        now: u64,
+    ) -> Result<Grant, DecideError> {
+        let mut state = self.state();
+        state.sweep(now);
+        let index = state
+            .pending
+            .iter()
+            .position(|p| {
+                p.id == pending_id && matches!(p.outcome, Outcome::Waiting) && p.expires_at > now
+            })
+            .ok_or(DecideError::NotWaiting)?;
+        let view = self.view(&state.pending[index]);
+        let mut capabilities = Vec::new();
+        for (id, models) in &approval.capabilities {
+            let declared = view
+                .capabilities
+                .iter()
+                .find(|c| c.declared["id"] == json!(id))
+                .ok_or_else(|| DecideError::NoSuchCapability(id.clone()))?;
+            if let Some(model) = models
+                .iter()
+                .find(|m| !declared.models.iter().any(|have| have.id == **m))
+            {
+                return Err(DecideError::ModelDoesNotMatch {
+                    capability: id.clone(),
+                    model: model.clone(),
+                });
+            }
+            let kind = declared.declared["type"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            capabilities.push(GrantCapability {
+                id: id.clone(),
+                kind,
+                models: models.clone(),
+            });
+        }
+        let grant = Grant {
+            grant_id: random_id(),
+            app_id: view.app_id.to_string(),
+            manifest: view.manifest,
+            capabilities,
+            limits: approval.limits,
+            created_at: now,
+            expires_at: approval.expires_at,
+        };
+        state.pending[index].outcome = Outcome::Approved;
+        state.ended.remove(&view.app_id);
+        state.grants.insert(view.app_id, grant.clone());
+        Ok(grant)
+    }
+
+    /// The user refuses.
+    pub fn refuse(&self, pending_id: &str, now: u64) -> Result<(), DecideError> {
+        let mut state = self.state();
+        let pending = state
+            .pending
+            .iter_mut()
+            .find(|p| {
+                p.id == pending_id && matches!(p.outcome, Outcome::Waiting) && p.expires_at > now
+            })
+            .ok_or(DecideError::NotWaiting)?;
+        pending.outcome = Outcome::Refused;
+        Ok(())
+    }
+
+    /// The live grants.
+    pub fn grants(&self, now: u64) -> Vec<Grant> {
+        let mut state = self.state();
+        state.sweep(now);
+        let mut grants: Vec<Grant> = state.grants.values().cloned().collect();
+        grants.sort_by(|a, b| a.app_id.cmp(&b.app_id));
+        grants
+    }
+
+    /// The apps whose grants reached their `expires_at` since the last call. Call it from a
+    /// timer: close those apps' connections and save the state (01 §1.6).
+    pub fn take_expired(&self, now: u64) -> Vec<EndpointId> {
+        let mut state = self.state();
+        state.sweep(now);
+        std::mem::take(&mut state.expired)
+    }
+
+    /// The user revokes a grant (01 §1.6). True if there was one: then close the app's
+    /// connections and save the state.
+    pub fn revoke(&self, app: &EndpointId, now: u64) -> bool {
+        self.state().end(app, now)
+    }
+}

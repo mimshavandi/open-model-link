@@ -104,6 +104,15 @@ pub fn parse(text: &[u8], known_types: &[&str]) -> Result<Manifest, ManifestErro
     Ok(Manifest { value, digest })
 }
 
+/// Parses any JSON text as I-JSON (RFC 7493): duplicate member names and integers beyond
+/// ±(2^53 − 1) are refused. A host reads a pairing request with it, so that the manifest
+/// inside has one meaning before its proof is checked (01 §1.3).
+pub fn parse_i_json(text: &[u8]) -> Result<Value, String> {
+    serde_json::from_slice::<IJson>(text)
+        .map(|IJson(value)| value)
+        .map_err(|e| e.to_string())
+}
+
 fn schema() -> &'static jsonschema::Validator {
     static VALIDATOR: OnceLock<jsonschema::Validator> = OnceLock::new();
     VALIDATOR.get_or_init(|| {
