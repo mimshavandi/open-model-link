@@ -19,9 +19,9 @@ use oml_proto::pairing::{CheckPhrase, verify_proof};
 use oml_transport::{Body, Endpoint, RequestBody, Role, bind, id_of, remote_id, serve};
 use serde_json::{Value, json};
 
-const NOW: u64 = 1_800_000_000;
-/// The offers in these tests expire then.
+/// The offers in these tests expire then, ten minutes after `NOW`.
 const OFFER_EXPIRY: u64 = 4_102_444_800;
+const NOW: u64 = OFFER_EXPIRY - 600;
 const HOST_KEY: [u8; 32] = [21; 32];
 const APP_KEY: [u8; 32] = [22; 32];
 const SECRET_B64: &str = "AAECAwQFBgcICQoLDA0ODw";
@@ -102,6 +102,22 @@ async fn handle(
             assert_eq!(headers["OML-Queue-Events"], "1");
             match body["model"].as_str().unwrap() {
                 "revoked" => error(ErrorType::GrantRevoked, "This app is no longer paired."),
+                // Comment lines for ever: "comments" sends ones that mean nothing, "queue"
+                // sends queue feedback and never an answer.
+                kind @ ("comments" | "queue") => {
+                    let line = if kind == "queue" {
+                        ": oml-queue {\"position\":1,\"estimated_wait_ms\":null}\n\n"
+                    } else {
+                        ": still here\n\n"
+                    };
+                    let (tx, stream) = Body::channel();
+                    tokio::spawn(async move {
+                        while tx.send(line).await {
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                        }
+                    });
+                    Response::new(stream)
+                }
                 "busy" => {
                     assert_eq!(headers["OML-Max-Wait"], "1500");
                     let busy = ApiError::new(ErrorType::QueueBusy, "The computer is busy.")
@@ -110,6 +126,10 @@ async fn handle(
                     json_response(StatusCode::SERVICE_UNAVAILABLE, busy.to_json())
                 }
                 model => {
+                    if model == "capped" {
+                        // An hour, whatever the app asked for.
+                        assert_eq!(headers["OML-Max-Wait"], "3600000");
+                    }
                     let cut = model == "cut";
                     // "queued": waits in the queue for a while, and says nothing meanwhile.
                     let queued = if model == "queued" { 700 } else { 40 };
@@ -200,10 +220,7 @@ async fn pairing_shows_the_hosts_phrase_and_ends_with_a_grant() {
     let client = Client::new(&APP_KEY).await.unwrap();
     let manifest = manifest::parse(MANIFEST.as_bytes(), V01_TYPES).unwrap();
 
-    let connection = client
-        .connect_to_offer(&script.offer, 1_800_000_000)
-        .await
-        .unwrap();
+    let connection = client.connect_to_offer(&script.offer, NOW).await.unwrap();
     let pending = connection
         .pair(&script.offer, &manifest, NOW)
         .await
@@ -355,15 +372,12 @@ async fn waiting_for_the_users_decision_ends_by_itself() {
         Ok(PairingState::Approved(_))
     ));
 
-    // The host never decides: the wait ends five minutes after the offer's expiry, here one
-    // second away, whatever the host goes on answering.
-    let late = connection
-        .pair(&script.offer, &manifest, OFFER_EXPIRY + 299)
-        .await
-        .unwrap();
+    // The host never decides: the wait ends at the deadline, here one second away, whatever
+    // the host goes on answering.
     let forever = Pending {
         pending_id: "p-forever".into(),
-        ..late
+        gives_up_at: std::time::Instant::now() + Duration::from_secs(1),
+        ..pending
     };
     let started = std::time::Instant::now();
     assert_eq!(
@@ -459,6 +473,107 @@ async fn silence_ends_a_call_but_waiting_in_the_queue_is_not_silence() {
         .unwrap_err();
     assert!(matches!(hangup, ClientError::ClosedByHost), "{hangup:?}");
     assert!(needs_pairing_again(&hangup));
+
+    client.close().await;
+    host.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offer_from_outside_cannot_set_how_long_the_app_waits() {
+    let (host, script) = start_host().await;
+    let client = Client::new(&APP_KEY).await.unwrap();
+    let manifest = manifest::parse(MANIFEST.as_bytes(), V01_TYPES).unwrap();
+    let connection = client.connect_to_offer(&script.offer, NOW).await.unwrap();
+
+    // The same offer with an expiry no host would set: the largest number, and one that is
+    // only just too far ahead. Neither panics, connects or pairs.
+    for expiry in [u64::MAX, NOW + 3601] {
+        let uri = script
+            .offer
+            .to_uri()
+            .replace(&format!("e={OFFER_EXPIRY}"), &format!("e={expiry}"));
+        let far = Offer::parse(&uri).unwrap();
+        assert!(matches!(
+            client.connect_to_offer(&far, NOW).await,
+            Err(ClientError::OfferTooFarAhead)
+        ));
+        assert!(matches!(
+            connection.pair(&far, &manifest, NOW).await,
+            Err(ClientError::OfferTooFarAhead)
+        ));
+        // A clock that reads zero is as wrong as any other.
+        assert!(matches!(
+            connection.pair(&far, &manifest, 0).await,
+            Err(ClientError::OfferTooFarAhead)
+        ));
+    }
+    assert!(matches!(
+        connection
+            .pair(&script.offer, &manifest, OFFER_EXPIRY)
+            .await,
+        Err(ClientError::OfferExpired)
+    ));
+    client.close().await;
+    host.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_cannot_hold_a_chat_open_without_an_answer() {
+    let (host, script) = start_host().await;
+    let quick = Timeouts {
+        connect: Duration::from_secs(5),
+        response: Duration::from_secs(5),
+        idle: Duration::from_millis(300),
+    };
+    let client = Client::with_timeouts(&APP_KEY, quick).await.unwrap();
+    let connection = client
+        .connect(&script.host_id, &script.offer.addrs)
+        .await
+        .unwrap();
+    let ask =
+        |model: &str| json!({"model": model, "messages": [{"role": "user", "content": "Hi"}]});
+    let drain = |model: &'static str, max_wait| {
+        let (connection, ask) = (&connection, &ask);
+        async move {
+            let started = std::time::Instant::now();
+            let mut stream = connection
+                .chat_stream(&ask(model), max_wait)
+                .await
+                .map_err(|e| (e, 0, started.elapsed()))?;
+            let mut queue_events = 0;
+            loop {
+                match stream.next().await {
+                    Ok(Some(ChatEvent::Queue(_))) => queue_events += 1,
+                    Ok(Some(ChatEvent::Chunk(_))) => {}
+                    Ok(None) => return Ok((queue_events, started.elapsed())),
+                    Err(e) => return Err((e, queue_events, started.elapsed())),
+                }
+            }
+        }
+    };
+
+    // Comment lines that say nothing, ten a second, for ever: they are not progress.
+    let (error, _, took) = drain("comments", None).await.unwrap_err();
+    assert!(
+        matches!(error, ClientError::TimedOut(d) if d == quick.idle),
+        "{error:?}"
+    );
+    assert!(took < Duration::from_secs(2), "{took:?}");
+
+    // Queue feedback for ever: it is progress, but the answer must still start within the
+    // wait the app accepted plus the idle time.
+    let accepted = Duration::from_millis(500);
+    let (error, queue_events, took) = drain("queue", Some(accepted)).await.unwrap_err();
+    assert!(matches!(error, ClientError::TimedOut(_)), "{error:?}");
+    assert!(queue_events >= 3, "{queue_events}");
+    assert!(
+        took >= accepted && took < Duration::from_secs(3),
+        "{took:?}"
+    );
+
+    // A wait far beyond the cap is cut to an hour; nothing overflows.
+    let (_, took) = drain("capped", Some(Duration::MAX)).await.unwrap();
+    assert!(took < Duration::from_secs(2));
 
     client.close().await;
     host.close().await;

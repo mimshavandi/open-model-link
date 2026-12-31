@@ -89,10 +89,13 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
     }
 }
 
-fn now() -> u64 {
+/// The current Unix time. A clock that can't be read is an error: an offer's expiry can't be
+/// judged without it.
+fn now() -> Result<u64, String> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
+        .map(|d| d.as_secs())
+        .map_err(|_| "this computer's clock is set before 1970; set it and try again".to_owned())
 }
 
 fn at(path: &Path, e: impl std::fmt::Display) -> String {
@@ -110,9 +113,22 @@ fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
 }
 
 /// Makes the state folder if it is missing, for its owner only (on Unix). An existing folder
-/// is left as it is.
+/// that others can open is refused, not changed: it is the user's folder.
 fn create_state_folder(state: &Path) -> Result<(), String> {
     if state.is_dir() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(state)
+                .map_err(|e| at(state, e))?
+                .permissions()
+                .mode();
+            if mode & 0o077 != 0 {
+                let problem = "other users can open this folder; make it private (chmod 700) \
+                               or choose another with --state";
+                return Err(at(state, problem));
+            }
+        }
         return Ok(());
     }
     let mut builder = std::fs::DirBuilder::new();
@@ -122,24 +138,44 @@ fn create_state_folder(state: &Path) -> Result<(), String> {
     builder.create(state).map_err(|e| at(state, e))
 }
 
+/// Reads 64 hex digits as a key. The key never passes through a type that would leave a
+/// copy behind.
+fn key_from_hex(text: &str) -> Option<Zeroizing<[u8; 32]>> {
+    let digits = text.as_bytes();
+    if digits.len() != 64 {
+        return None;
+    }
+    let mut key = Zeroizing::new([0u8; 32]);
+    for (byte, [high, low]) in key.iter_mut().zip(digits.as_chunks::<2>().0) {
+        let high = char::from(*high).to_digit(16)?;
+        let low = char::from(*low).to_digit(16)?;
+        *byte = u8::try_from(high * 16 + low).ok()?;
+    }
+    Some(key)
+}
+
+fn key_to_hex(key: &[u8; 32]) -> Zeroizing<String> {
+    let mut text = Zeroizing::new(String::with_capacity(64));
+    for byte in key {
+        for nibble in [byte >> 4, byte & 15] {
+            text.push(char::from_digit(u32::from(nibble), 16).unwrap_or('0'));
+        }
+    }
+    text
+}
+
 /// Reads the app key, or makes one on first use. The copies this program holds are cleared
 /// from memory when dropped.
 fn load_or_create_key(state: &Path) -> Result<Zeroizing<[u8; 32]>, String> {
+    create_state_folder(state)?;
     let path = state.join("key");
     if path.exists() {
         let text = Zeroizing::new(std::fs::read_to_string(&path).map_err(|e| at(&path, e))?);
-        let id: EndpointId = text
-            .trim()
-            .parse()
-            .map_err(|_| at(&path, "not a key file"))?;
-        return Ok(Zeroizing::new(*id.as_bytes()));
+        return key_from_hex(text.trim()).ok_or_else(|| at(&path, "not a key file"));
     }
-    create_state_folder(state)?;
     let key = Zeroizing::new(oml_client::generate_key());
-    // The same 64 hex digits an id is written with; the type is reused for its hex only.
-    let text = Zeroizing::new(EndpointId::from_bytes(*key).to_string());
     let mut file = create_private(&path).map_err(|e| at(&path, e))?;
-    writeln!(file, "{}", *text).map_err(|e| at(&path, e))?;
+    writeln!(file, "{}", *key_to_hex(&key)).map_err(|e| at(&path, e))?;
     Ok(key)
 }
 
@@ -174,22 +210,32 @@ fn cleaned(value: &Value) -> Value {
     }
 }
 
-fn read_line() -> Result<String, String> {
-    let mut line = String::new();
-    std::io::stdin()
-        .read_line(&mut line)
-        .map_err(|e| e.to_string())?;
+/// Reads one line of at most `limit` bytes. A longer one is an error, not a longer read.
+fn read_line(from: impl std::io::Read, limit: usize) -> Result<Zeroizing<String>, String> {
+    use std::io::BufRead;
+    let mut line = Zeroizing::new(String::with_capacity(limit + 1));
+    let mut capped = std::io::BufReader::new(from.take(limit as u64 + 1));
+    capped.read_line(&mut line).map_err(|e| e.to_string())?;
+    if line.len() > limit {
+        return Err(format!("more than {limit} bytes on one line"));
+    }
     Ok(line)
 }
 
+/// Room for a line break after the offer.
+const OFFER_READ_LIMIT: usize = oml_proto::offer::MAX_OFFER_BYTES + 2;
+
 fn read_offer(offer_file: Option<&Path>) -> Result<Offer, String> {
-    let text = Zeroizing::new(match offer_file {
-        Some(path) => std::fs::read_to_string(path).map_err(|e| at(path, e))?,
+    let text = match offer_file {
+        Some(path) => {
+            let file = std::fs::File::open(path).map_err(|e| at(path, e))?;
+            read_line(file, OFFER_READ_LIMIT).map_err(|e| at(path, e))?
+        }
         None => {
             println!("Paste the offer text from the host, then press Enter:");
-            read_line()?
+            read_line(std::io::stdin(), OFFER_READ_LIMIT)?
         }
-    });
+    };
     Offer::parse(text.trim()).map_err(|e| format!("the offer can't be used: {e}"))
 }
 
@@ -208,18 +254,18 @@ async fn pair(manifest: &Path, offer_file: Option<&Path>, state: &Path) -> Resul
     println!("Host id:                  {}", offer.host_id);
     print!("Pair with this host? [y/N] ");
     std::io::stdout().flush().ok();
-    if !matches!(read_line()?.trim(), "y" | "Y" | "yes") {
+    if !matches!(read_line(std::io::stdin(), 16)?.trim(), "y" | "Y" | "yes") {
         return Err("not paired".into());
     }
 
     let key = load_or_create_key(state)?;
     let client = Client::new(&key).await.map_err(|e| e.to_string())?;
     let connection = client
-        .connect_to_offer(&offer, now())
+        .connect_to_offer(&offer, now()?)
         .await
         .map_err(|e| e.to_string())?;
     let pending = connection
-        .pair(&offer, &manifest, now())
+        .pair(&offer, &manifest, now()?)
         .await
         .map_err(|e| e.to_string())?;
     println!("\nCheck phrase: {}", pending.phrase);
@@ -395,8 +441,16 @@ mod tests {
         assert_eq!(load_or_create_key(&state).unwrap(), first);
         #[cfg(unix)]
         assert_eq!((mode(&state), mode(&state.join("key"))), (0o700, 0o600));
-        std::fs::write(state.join("key"), "not a key").unwrap();
-        assert!(load_or_create_key(&state).is_err());
+        assert_eq!(*key_from_hex(&key_to_hex(&first)).unwrap(), *first);
+        for not_a_key in [
+            "not a key",
+            &"g".repeat(64),
+            &"ab".repeat(31),
+            &"ab".repeat(33),
+        ] {
+            std::fs::write(state.join("key"), not_a_key).unwrap();
+            assert!(load_or_create_key(&state).is_err(), "{not_a_key}");
+        }
         std::fs::remove_dir_all(state.parent().unwrap()).unwrap();
     }
 
@@ -436,6 +490,27 @@ mod tests {
         assert_eq!(read_offer(Some(&file)).unwrap().host_id.to_string(), id);
         std::fs::write(&file, "not an offer").unwrap();
         assert!(read_offer(Some(&file)).is_err());
+        // A file far longer than any offer is refused after a bounded read.
+        std::fs::write(&file, "x".repeat(1_000_000)).unwrap();
+        assert!(read_offer(Some(&file)).unwrap_err().contains("2050 bytes"));
+        assert_eq!(*read_line(&b"yes\nmore"[..], 16).unwrap(), "yes\n");
+        std::fs::remove_dir_all(&state).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_state_folder_others_can_open_is_refused_not_changed() {
+        use std::os::unix::fs::PermissionsExt;
+        let state = scratch("open");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            load_or_create_key(&state)
+                .unwrap_err()
+                .contains("chmod 700")
+        );
+        assert_eq!(mode(&state), 0o755);
+        assert!(!state.join("key").exists());
         std::fs::remove_dir_all(&state).unwrap();
     }
 }

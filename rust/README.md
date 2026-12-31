@@ -33,13 +33,14 @@ cargo run -p oml-cli -- get /oml/v0/capabilities
 
 - reads the offer from standard input or a file, never from the command line: it holds a one-time secret, and other programs on the computer can read command lines;
 - warns that the offer came as text, shows the host's name (not verified) and id, and asks before it sends anything (spec 01 §1.2);
+- refuses an offer that has expired, or whose expiry is more than an hour ahead (a host sets it at most 10 minutes ahead; the rest is room for clocks that disagree);
 - shows the check phrase and waits for the host's decision, at most until five minutes after the offer's expiry (01 §1.3).
 
-It keeps the app key and the paired host in a state folder (`.oml`, or `--state <folder>`), which it creates for its owner only, with owner-only files, on Unix; on Windows they have the parent folder's permissions. A real app keeps its key in the system's key store instead. What the host sends is printed with control and invisible characters removed.
+It keeps the app key and the paired host in a state folder (`.oml`, or `--state <folder>`), which it creates for its owner only, with owner-only files, on Unix; an existing folder that other users can open is refused. On Windows they have the parent folder's permissions. A real app keeps its key in the system's key store instead. What the host sends is printed with control and invisible characters removed.
 
 ## Waiting
 
-The client never waits without end. Its defaults (`oml_client::Timeouts`): 10 seconds to connect, 30 seconds for a response to start, 60 seconds between pieces of a body. A chat's `max_wait` is added while the request may still be queued, because waiting in the host's queue is not silence. The host side's own time limits come with the host crate.
+The client never waits without end. Its defaults (`oml_client::Timeouts`): 10 seconds to connect, 30 seconds for a response to start, 60 seconds between pieces of a body. A chat's `max_wait` (at most an hour) is added while the request may still be queued, because waiting in the host's queue is not silence. Only real progress counts against the idle time: a chunk of the answer, or queue feedback while the request is queued. Other comment lines don't, and the answer must start within `max_wait` plus the idle time whatever the host sends. The host side's own time limits come with the host crate.
 
 The build is checked with Rust 1.91, the minimum, and tested with the pinned toolchain in [the workflow](../.github/workflows/rust.yml).
 

@@ -12,6 +12,11 @@ const PREFIX: &str = "oml:pair?";
 const VERSION: &str = "0.1";
 /// The longest host name, in characters after percent-decoding (§1.2).
 pub const MAX_NAME_CHARS: usize = 64;
+/// How far ahead of an app's clock an offer's expiry may be, in seconds. A host sets the
+/// expiry at most 10 minutes after it makes the offer (§1.2); the rest of this hour is room
+/// for two clocks that disagree. The limit is this implementation's.
+pub const MAX_OFFER_AHEAD_SECS: u64 = 60 * 60;
+
 /// The longest offer text this implementation reads, in bytes. The spec sets no limit; a QR
 /// code holds less than this, and an offer with every field is a few hundred bytes.
 pub const MAX_OFFER_BYTES: usize = 2048;
@@ -56,6 +61,17 @@ pub struct Offer {
     /// The host's display name. Unverified: show it labelled so, after
     /// [`crate::display::clean`], and never use it for identity.
     pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum OfferTimeError {
+    #[error("the pairing offer has expired")]
+    Expired,
+    #[error(
+        "the pairing offer expires more than an hour from now: it is not a real offer, or the \
+         clock of this device or of the host is wrong"
+    )]
+    TooFarAhead,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -179,6 +195,19 @@ impl Offer {
     /// True once `now` (Unix seconds) has reached the expiry.
     pub fn is_expired(&self, now: u64) -> bool {
         now >= self.expires_at
+    }
+
+    /// Whether an app may use the offer at `now` (Unix seconds): not expired, and not valid
+    /// for longer than a host may make it. An offer is text from outside; its `e` can be any
+    /// number, and an app must not plan its waiting by it unchecked.
+    pub fn usable_at(&self, now: u64) -> Result<(), OfferTimeError> {
+        if self.is_expired(now) {
+            Err(OfferTimeError::Expired)
+        } else if self.expires_at - now > MAX_OFFER_AHEAD_SECS {
+            Err(OfferTimeError::TooFarAhead)
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -426,5 +455,31 @@ mod tests {
     fn the_secret_never_shows_in_debug_output() {
         let offer = Offer::parse(&minimal()).unwrap();
         assert!(!format!("{offer:?}").contains(S));
+    }
+
+    #[test]
+    fn an_offer_is_usable_until_it_expires_and_not_if_it_expires_too_late() {
+        let offer = |expires_at| {
+            let id = "ab".repeat(32);
+            Offer::parse(&format!(
+                "oml:pair?v=0.1&h={id}&s=AAECAwQFBgcICQoLDA0ODw&e={expires_at}"
+            ))
+            .unwrap()
+        };
+        let now = 1_800_000_000;
+        assert_eq!(offer(now + 1).usable_at(now), Ok(()));
+        assert_eq!(offer(now + MAX_OFFER_AHEAD_SECS).usable_at(now), Ok(()));
+        assert_eq!(offer(now).usable_at(now), Err(OfferTimeError::Expired));
+        assert_eq!(offer(0).usable_at(now), Err(OfferTimeError::Expired));
+        for too_late in [now + MAX_OFFER_AHEAD_SECS + 1, u64::MAX] {
+            assert_eq!(
+                offer(too_late).usable_at(now),
+                Err(OfferTimeError::TooFarAhead)
+            );
+            assert_eq!(
+                offer(too_late).usable_at(0),
+                Err(OfferTimeError::TooFarAhead)
+            );
+        }
     }
 }
