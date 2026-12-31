@@ -216,14 +216,21 @@ public actor PairedHosts {
                         id: request.hostId(), name: offer.hostName, addresses: request.addresses(),
                         pairedAt: now, lastReachedAt: now)
                     let keys = keys(for: host.id)
-                    let before = try keys.load()
                     await drop(host.id)
+                    // Whatever fails from here on, the host is told: it has a grant for a
+                    // key that this device did not keep.
+                    var before: Data?
+                    var replaced = false
                     do {
+                        before = try keys.load()
                         try keys.save(key)
+                        replaced = true
                         try save(try saved().filter { $0.id != host.id } + [host])
                     } catch {
-                        // Not stored: the device is as it was, and the host is told.
-                        if let before { try? keys.save(before) } else { try? keys.delete() }
+                        // Not stored: the device is as it was.
+                        if replaced {
+                            if let before { try? keys.save(before) } else { try? keys.delete() }
+                        }
                         await end(grantOn: request.link())
                         throw error
                     }
@@ -266,6 +273,8 @@ public actor PairedHosts {
     /// host still lists the app until its user revokes it there.
     @discardableResult
     public func forget(hostId: String) async throws -> Bool {
+        // A list that cannot be read fails here, with the key and the grant untouched.
+        _ = try saved()
         answers[hostId]?.cancel()
         var told = false
         var mayConnectAgain = open[hostId] != nil

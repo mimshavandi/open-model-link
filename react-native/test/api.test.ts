@@ -248,3 +248,32 @@ test('values the native side leaves out arrive as null', async () => {
   send('onPairing', { pairingId: calls.find((c) => c[0] === 'pair')![1], state: 'paired', host: { id: 'ab', pairedAt: 1 } });
   assert.deepEqual(events, [{ state: 'paired', host: { id: 'ab', name: null, pairedAt: 1, lastReachedAt: null } }]);
 });
+
+test('a native call that itself fails is `internal`, in every call', async () => {
+  const boom = async () => {
+    throw new Error('boom');
+  };
+  const { native } = fake({ hosts: boom, forget: boom, chat: boom });
+  const oml = createOml(native);
+  const internal = (e: OmlError) => e instanceof OmlError && e.code === 'internal' && e.message.includes('boom');
+  await assert.rejects(oml.hosts(), internal);
+  await assert.rejects(oml.forget('ab'), internal);
+  await assert.rejects(oml.chat('ab', { model: 'chat', messages: [] }), internal);
+});
+
+test('a pairing whose native call returns without an end is ended here', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { native, listening } = fake();
+  const oml = createOml(native);
+  const events: string[] = [];
+  oml.pair('offer', {}, (e) => events.push(e.state === 'failed' ? e.error.code : e.state));
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(events, []);
+  t.mock.timers.tick(1000);
+  assert.deepEqual(events, ['internal']);
+  assert.equal(listening(), 0);
+  const second: string[] = [];
+  oml.pair('offer', {}, (e) => second.push(e.state));
+  assert.deepEqual(second, [], 'a new pairing was refused as already running');
+});

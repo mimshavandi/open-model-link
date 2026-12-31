@@ -27,7 +27,10 @@ HERE = pathlib.Path(__file__).resolve().parent
 RUST = HERE.parent.parent / "rust"
 ANSWER = ["Hello", " from", " the", " stub", " model."]
 # The tests that pair, by the name of the variable their offer arrives in.
-OFFERS = ["OML_OFFER", "OML_OFFER_HOSTS"]
+OFFERS = ["OML_OFFER", "OML_OFFER_HOSTS", "OML_OFFER_KEY_FAILS"]
+# The test with this offer fails to keep its key after the host approved: the host must end
+# up with no grant.
+ENDS_WITHOUT_GRANT = "OML_OFFER_KEY_FAILS"
 # For everything after the host is built: a first build of the app, then the tests.
 DEADLINE_SECONDS = 20 * 60
 
@@ -143,6 +146,7 @@ class Person:
         self.shown_by_app = shown_by_app
         self.tests_over = tests_over
         self.approved = threading.Event()
+        self.no_grant = threading.Event()
         # The offer is the line after the host's sentence about copying it.
         self.offer = None
         for line in host.stdout:
@@ -162,6 +166,14 @@ class Person:
             # It follows the last question on the same line.
             if "Approved. The app is paired." in line:
                 self.approved.set()
+            if line.startswith("No app is paired."):
+                self.no_grant.set()
+
+    def has_no_grant(self):
+        """Asks the host for its list of paired apps, as its user would."""
+        self.host.stdin.write("list\n")
+        self.host.stdin.flush()
+        return self.no_grant.wait(timeout=10)
 
     def answer(self, phrase):
         # Only what the app showed for this host's own offer counts.
@@ -209,6 +221,11 @@ def run(hosts, destination, late):
         if code == 0 and not all(person.approved.is_set() for person in people):
             print("the tests passed but a host approved nothing", file=sys.stderr)
             return 1
+        if code == 0:
+            for person in people:
+                if person.name == ENDS_WITHOUT_GRANT and not person.has_no_grant():
+                    print("the host still lists the app whose key was not kept", file=sys.stderr)
+                    return 1
         return code
     finally:
         # Also when this script is stopped or fails: no test run is left behind.

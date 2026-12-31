@@ -73,7 +73,7 @@ python3 Example/run-in-simulator.py 'platform=iOS Simulator,name=iPhone 17 Pro'
 
 The first two check that the library links and runs under Swift: a key is made, a bad offer and a bad key are refused, a client starts and closes, and the key store refuses a key of the wrong length. They need no host.
 
-The third runs the example app's tests in the Simulator. Those test the key store and `PairedHosts` against a real Keychain, which only a test inside an app can use, and pair with two reference hosts on the Mac: once through the plain interface, once through `PairedHosts`, each with a streamed chat answer. The script plays the parts the test can't: a model server that streams a fixed answer, the reference host on `127.0.0.1` with a state folder that is deleted afterwards, and the person at the host, who types the check phrase only if the app shows the same one. CI builds the example app and its tests but does not run them in a simulator.
+The third runs the example app's tests in the Simulator. Those test the key store and `PairedHosts` against a real Keychain, which only a test inside an app can use, and pair with three reference hosts on the Mac: once through the plain interface and once through `PairedHosts`, each with a streamed chat answer, and once with a key that cannot be kept, after which the host must list no app. The script plays the parts the test can't: a model server that streams a fixed answer, the reference host on `127.0.0.1` with a state folder that is deleted afterwards, and the person at the host, who types the check phrase only if the app shows the same one. CI builds the example app and its tests but does not run them in a simulator.
 
 ## Licence
 

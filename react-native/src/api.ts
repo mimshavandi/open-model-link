@@ -200,6 +200,19 @@ function host(from: NativeHost): Host {
   return { id: from.id, name: from.name ?? null, pairedAt: from.pairedAt, lastReachedAt: from.lastReachedAt ?? null };
 }
 
+// The one timer this file uses. It is in every JavaScript runtime; this file is checked
+// without a runtime's types.
+declare function setTimeout(handler: () => void, ms: number): unknown;
+
+/** A native call that itself failed, which no call here is meant to do, is `internal`. */
+async function sent<T>(call: Promise<T>): Promise<T> {
+  try {
+    return await call;
+  } catch (reason) {
+    throw new OmlError({ ...UNAVAILABLE, code: 'internal', message: String(reason) });
+  }
+}
+
 function parseObject(json: string | null | undefined): Record<string, unknown> | null {
   if (!json) return null;
   try {
@@ -265,11 +278,17 @@ export function createOml(native: NativeOml | null): Oml {
           onEvent({ state: 'checkPhrase', phrase: event.phrase });
         }
       });
-      native.pair(pairingId, offerText, manifestJson).catch((reason: unknown) => {
+      const lost = (message: string) => {
         if (pairing !== pairingId) return;
         end();
-        fail('internal', String(reason));
-      });
+        fail('internal', message);
+      };
+      native.pair(pairingId, offerText, manifestJson).then(
+        // The native call returns after its last event. If that event never came, this
+        // ends the pairing here, a moment later so that an event on its way still counts.
+        () => setTimeout(() => lost('The pairing ended without a result.'), 1000),
+        (reason: unknown) => lost(String(reason)),
+      );
       return {
         cancel() {
           // The native side answers with a `failed` event that says `cancelled`.
@@ -279,13 +298,13 @@ export function createOml(native: NativeOml | null): Oml {
     },
 
     async hosts() {
-      const result = await need().hosts();
+      const result = await sent(need().hosts());
       if (failed(result)) throw new OmlError(result.error);
       return result.map(host);
     },
 
     async forget(hostId) {
-      const result = await need().forget(hostId);
+      const result = await sent(need().forget(hostId));
       if (failed(result)) throw new OmlError(result.error);
       return result;
     },
@@ -334,7 +353,7 @@ export function createOml(native: NativeOml | null): Oml {
       const stop = () => void module.stopChat(hostId, requestId);
       signal?.addEventListener('abort', stop);
       try {
-        const result = await module.chat(requestId, hostId, bodyJson, options.maxWaitMs ?? null, options.maxTotalMs ?? null);
+        const result = await sent(module.chat(requestId, hostId, bodyJson, options.maxWaitMs ?? null, options.maxTotalMs ?? null));
         if (failed(result)) throw new OmlError(result.error);
         return {
           text: result.text,

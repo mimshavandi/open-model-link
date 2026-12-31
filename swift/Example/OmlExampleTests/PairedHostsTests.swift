@@ -1,4 +1,5 @@
 import OpenModelLink
+import Security
 import XCTest
 
 @testable import OmlExample
@@ -66,12 +67,19 @@ final class PairedHostsTests: XCTestCase {
         } catch {
             XCTAssertEqual(HostError(error).code, "storage")
         }
+        // A host that has a key: the key must outlive the failed call.
+        let paired = String(repeating: "ab", count: 32)
+        let keys = KeyStore(service: service, account: paired)
+        let key = generateKey()
+        try keys.save(key)
+        defer { try? keys.delete() }
         do {
-            try await hosts.forget(hostId: String(repeating: "ab", count: 32))
+            try await hosts.forget(hostId: paired)
             XCTFail("a host was forgotten from a list that cannot be read")
         } catch {
             XCTAssertEqual(HostError(error).code, "storage")
         }
+        XCTAssertEqual(try keys.load(), key, "the key was deleted although the host is still listed")
         XCTAssertEqual(try Data(contentsOf: file), Data("not a list".utf8))
     }
 
@@ -113,6 +121,44 @@ final class PairedHostsTests: XCTestCase {
         let list = try await hosts.list()
         XCTAssertEqual(list, [])
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("hosts.json").path))
+    }
+
+    func testAKeychainFailureAfterApprovalStoresNothingAndEndsTheGrant() async throws {
+        guard let offerText = ProcessInfo.processInfo.environment["OML_OFFER_KEY_FAILS"] else {
+            throw XCTSkip("No host: run this through run-in-simulator.py")
+        }
+        // Something that is not a key sits where this host's key goes, so reading it fails.
+        let hostId = try parseOffer(text: offerText).hostId
+        let item: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: hostId,
+            kSecAttrSynchronizable as String: false,
+            kSecUseDataProtectionKeychain as String: true,
+        ]
+        SecItemDelete(item as CFDictionary)
+        var bad = item
+        bad[kSecValueData as String] = Data("not a key".utf8)
+        XCTAssertEqual(SecItemAdd(bad as CFDictionary, nil), errSecSuccess)
+        defer { SecItemDelete(item as CFDictionary) }
+
+        let hosts = PairedHosts(directory: directory, keychainService: service)
+        let steps = Steps()
+        await hosts.pair(offerText: offerText, manifestJson: exampleManifest) { step in
+            if case let .checkPhrase(phrase) = step { print("OML-PHRASE OML_OFFER_KEY_FAILS \(phrase)") }
+            steps.add(step)
+        }
+        // The host approved; this device could not keep the key.
+        guard case let .failed(error)? = steps.all.last else { return XCTFail("\(steps.all)") }
+        XCTAssertEqual(error.code, "storage")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("hosts.json").path))
+        // What was there is untouched. That the host no longer lists the app is checked by
+        // the script, which asks the host.
+        var found: CFTypeRef?
+        var query = item
+        query[kSecReturnData as String] = true
+        XCTAssertEqual(SecItemCopyMatching(query as CFDictionary, &found), errSecSuccess)
+        XCTAssertEqual(found as? Data, Data("not a key".utf8))
     }
 
     func testPairsListsChatsOnANewConnectionAndForgets() async throws {
