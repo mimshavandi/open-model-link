@@ -69,7 +69,9 @@ export type ChatOptions = {
   /**
    * Stops the chat. `chat` then resolves with what arrived and `complete: false`. If asking
    * the native side to stop fails, the chat runs on to its own end, and `problem` is
-   * `internal` with the reason, unless the answer has a problem of its own.
+   * `internal` with the reason, unless the answer has a problem of its own. So a complete
+   * answer can come back with `problem` set. Pass `maxTotalMs` as well: it ends a chat that
+   * could not be stopped.
    */
   signal?: StopSignal;
 };
