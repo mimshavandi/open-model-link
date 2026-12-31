@@ -272,6 +272,12 @@ async fn an_app_chats_whole_and_streamed() {
         .unwrap()
         .json;
     assert_eq!(whole["model"], "small");
+    // The id is the host's own, not the model server's.
+    assert!(
+        whole["id"].as_str().unwrap().starts_with("chatcmpl-"),
+        "{whole}"
+    );
+    assert_ne!(whole["id"], "from-the-server");
     assert_eq!(whole["choices"][0]["message"]["content"], "Hello there.");
     assert_eq!(whole["usage"]["total_tokens"], 7);
     assert!(!whole.to_string().contains("someone"), "{whole}");
@@ -575,6 +581,50 @@ async fn a_failing_or_silent_model_server_is_an_error_that_says_nothing_of_it() 
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(queue(&connection).await["items"], json!([]));
+
+    client.close().await;
+    running.server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waiting_request_does_not_run_after_its_grant_ran_out() {
+    let client = new_client().await;
+    let mut grant = grant_for(
+        &client,
+        Limits {
+            max_concurrent_requests: 2,
+            ..Limits::default()
+        },
+    );
+    grant.expires_at = Some(now() + 2);
+    let running = start(ServeLimits::default(), 1, vec![grant]).await;
+    let gate = Arc::new(Notify::new());
+    *running.fake.gate.lock().unwrap() = Some(gate.clone());
+    let connection = Arc::new(connect(&running, &client).await);
+    let first = {
+        let connection = connection.clone();
+        tokio::spawn(async move {
+            connection
+                .call(Method::POST, "/v1/chat/completions", Some(&ask()))
+                .await
+        })
+    };
+    let started = Instant::now();
+    while running.fake.asked.lock().unwrap().is_empty() {
+        assert!(started.elapsed() < Duration::from_secs(5));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let mut waiting = connection.chat_stream(&ask(), None).await.unwrap();
+
+    // The grant runs out while one request runs and one waits: neither is answered, and
+    // the one that waited never reaches the model server.
+    let ended = read(&mut waiting).await;
+    assert!(ended.is_err(), "{ended:?}");
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(first.await.unwrap().is_err());
+    gate.notify_waiters();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(running.fake.asked.lock().unwrap().len(), 1);
 
     client.close().await;
     running.server.shutdown().await;

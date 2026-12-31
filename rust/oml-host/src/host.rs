@@ -826,16 +826,29 @@ impl Host {
     }
 
     /// Whether the queued request `id` may run now. On [`Turn::Start`] it counts as
-    /// running until [`Host::finish`].
-    pub fn turn(&self, id: &str) -> Turn {
+    /// running until [`Host::finish`]. A request whose app's grant has ended or run out is
+    /// [`Turn::Gone`], also while it runs.
+    pub fn turn(&self, id: &str, now: u64) -> Turn {
         let mut state = self.state();
+        let granted = |state: &State, app: &EndpointId| {
+            state
+                .grants
+                .get(app)
+                .is_some_and(|grant| grant.expires_at.is_none_or(|end| end > now))
+        };
+        let Some(app) = state.work.iter().find(|w| w.id == id).map(|w| w.app) else {
+            return Turn::Gone;
+        };
+        if !granted(&state, &app) {
+            state.work.retain(|w| w.id != id);
+            drop(state);
+            self.queue_changed.notify_waiters();
+            return Turn::Gone;
+        }
         let waiting = state.waiting();
         let Some(index) = waiting.iter().position(|w| w.id == id) else {
-            return if state.work.iter().any(|w| w.id == id) {
-                Turn::Start
-            } else {
-                Turn::Gone
-            };
+            // It runs.
+            return Turn::Start;
         };
         if index > 0 || state.hold.is_some() || state.running() >= self.config.chat_slots {
             let (position, estimated_wait_ms) = state.place(index);
@@ -848,9 +861,8 @@ impl Host {
         let tick = state.tick;
         if let Some(work) = state.work.iter_mut().find(|w| w.id == id) {
             work.running = true;
-            let app = work.app;
-            state.last_turn.insert(app, tick);
         }
+        state.last_turn.insert(app, tick);
         drop(state);
         self.queue_changed.notify_waiters();
         Turn::Start

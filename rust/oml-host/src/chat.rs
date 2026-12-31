@@ -102,12 +102,30 @@ fn check_message(found: &mut Found, message: &Value, at: &str) {
         }
     }
     if let Some(calls) = get(fields, "tool_calls") {
+        let at = format!("{at}.tool_calls");
         match calls.as_array() {
-            Some(calls) if calls.iter().all(Value::is_object) => {}
-            _ => found.invalid(
-                &format!("{at}.tool_calls"),
-                "tool_calls is an array of objects.",
-            ),
+            Some(calls) if calls.iter().all(Value::is_object) => {
+                for (index, call) in calls.iter().enumerate() {
+                    let at = format!("{at}[{index}]");
+                    let call = call.as_object().expect("checked above");
+                    only(found, call, &["id", "type", "function"], &at);
+                    match get(call, "function").and_then(Value::as_object) {
+                        Some(function) => {
+                            only(
+                                found,
+                                function,
+                                &["name", "arguments"],
+                                &format!("{at}.function"),
+                            );
+                        }
+                        None => found.invalid(
+                            &format!("{at}.function"),
+                            "A tool call has a function object.",
+                        ),
+                    }
+                }
+            }
+            _ => found.invalid(&at, "tool_calls is an array of objects."),
         }
     }
     match get(fields, "content") {
@@ -650,6 +668,32 @@ fn usage(value: &Value) -> Option<Value> {
     }))
 }
 
+/// A model's tool calls with only the fields the API defines. `None` if there are none.
+fn tool_calls(from: &Value) -> Option<Value> {
+    let calls: Vec<Value> = from
+        .as_array()?
+        .iter()
+        .map(|call| {
+            let mut out = Map::new();
+            // `index` is in a streamed call only.
+            for name in ["index", "id", "type"] {
+                if call[name].is_string() || call[name].is_u64() {
+                    out.insert(name.into(), call[name].clone());
+                }
+            }
+            let mut function = Map::new();
+            for name in ["name", "arguments"] {
+                if call["function"][name].is_string() {
+                    function.insert(name.into(), call["function"][name].clone());
+                }
+            }
+            out.insert("function".into(), Value::Object(function));
+            Value::Object(out)
+        })
+        .collect();
+    (!calls.is_empty()).then_some(Value::Array(calls))
+}
+
 fn finish_reason(choice: &Value) -> Option<Value> {
     match choice["finish_reason"].as_str() {
         Some(reason @ ("stop" | "length" | "tool_calls" | "content_filter")) => Some(json!(reason)),
@@ -663,23 +707,23 @@ fn finish_reason(choice: &Value) -> Option<Value> {
 pub struct BadAnswer(pub &'static str);
 
 /// A whole answer as the app gets it (04 §4.5): only the fields the API defines, with
-/// `model` the id that ran. Whatever else the model server adds stays on the host.
-pub fn completion(answer: &Value, model: &str, now: u64) -> Result<Value, BadAnswer> {
+/// `model` the id that ran, and the host's own `id` and time. Whatever else the model server adds stays on the host.
+pub fn completion(answer: &Value, model: &str, id: &str, now: u64) -> Result<Value, BadAnswer> {
     let choice = &answer["choices"][0];
     let message = &choice["message"];
     let mut out = json!({ "role": "assistant", "content": message["content"] });
     if !message["content"].is_string() && !message["content"].is_null() {
         return Err(BadAnswer("has a message whose content is not text"));
     }
-    if let Some(calls) = message["tool_calls"].as_array().filter(|c| !c.is_empty()) {
-        out["tool_calls"] = json!(calls);
+    if let Some(calls) = tool_calls(&message["tool_calls"]) {
+        out["tool_calls"] = calls;
     } else if !message["content"].is_string() {
         return Err(BadAnswer("has a message with no content"));
     }
     Ok(json!({
-        "id": answer["id"].as_str().unwrap_or("chatcmpl"),
+        "id": id,
         "object": "chat.completion",
-        "created": answer["created"].as_u64().unwrap_or(now),
+        "created": now,
         "model": model,
         "choices": [{
             "index": 0,
@@ -694,23 +738,20 @@ pub fn completion(answer: &Value, model: &str, now: u64) -> Result<Value, BadAns
 /// every chunk, `model` the id that ran, and only the fields the API defines.
 pub struct Chunks {
     model: String,
-    id: Option<String>,
+    id: String,
     created: u64,
 }
 
 impl Chunks {
-    pub fn new(model: &str, now: u64) -> Self {
+    pub fn new(model: &str, id: &str, now: u64) -> Self {
         Self {
             model: model.to_owned(),
-            id: None,
+            id: id.to_owned(),
             created: now,
         }
     }
 
     pub fn next(&mut self, chunk: &Value) -> Value {
-        let id = self
-            .id
-            .get_or_insert_with(|| chunk["id"].as_str().unwrap_or("chatcmpl").to_owned());
         let choices: Vec<Value> = chunk["choices"]
             .as_array()
             .into_iter()
@@ -725,14 +766,14 @@ impl Chunks {
                 if from["content"].is_string() {
                     delta.insert("content".into(), from["content"].clone());
                 }
-                if let Some(calls) = from["tool_calls"].as_array().filter(|c| !c.is_empty()) {
-                    delta.insert("tool_calls".into(), json!(calls));
+                if let Some(calls) = tool_calls(&from["tool_calls"]) {
+                    delta.insert("tool_calls".into(), calls);
                 }
                 json!({ "index": 0, "delta": delta, "finish_reason": finish_reason(choice) })
             })
             .collect();
         json!({
-            "id": id,
+            "id": self.id,
             "object": "chat.completion.chunk",
             "created": self.created,
             "model": self.model,
@@ -914,6 +955,11 @@ mod tests {
         request["tools"] = json!([{ "type": "function", "function": { "name": "f", "x": 1 } }]);
         assert_eq!(unsupported(request), "tools[0].function.x");
 
+        let mut request = body("main");
+        request["messages"] = json!([{ "role": "assistant", "content": null, "tool_calls": [
+            { "id": "c1", "type": "function", "function": { "name": "f", "arguments": "{}", "x": 1 } }] }]);
+        assert_eq!(unsupported(request), "messages[0].tool_calls[0].function.x");
+
         let schema = json!({ "type": "object", "x-anything": { "y": 1 } });
         let mut request = body("main");
         request["tools"] =
@@ -1046,8 +1092,8 @@ mod tests {
             "usage": { "prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5, "extra": 1 },
         });
         assert_eq!(
-            completion(&from_server, "m1", 9).unwrap(),
-            json!({ "id": "abc", "object": "chat.completion", "created": 5, "model": "m1",
+            completion(&from_server, "m1", "host-id", 9).unwrap(),
+            json!({ "id": "host-id", "object": "chat.completion", "created": 9, "model": "m1",
                 "choices": [{ "index": 0, "finish_reason": "stop",
                     "message": { "role": "assistant", "content": "Hello." } }],
                 "usage": { "prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5 } })
@@ -1055,22 +1101,31 @@ mod tests {
         let mut no_usage = from_server.clone();
         no_usage["usage"] = Value::Null;
         assert_eq!(
-            completion(&no_usage, "m1", 9),
+            completion(&no_usage, "m1", "host-id", 9),
             Err(BadAnswer("has no usage counts"))
         );
 
-        let mut chunks = Chunks::new("m1", 9);
+        let mut called = from_server.clone();
+        called["choices"][0]["message"] = json!({ "role": "assistant", "content": null,
+            "tool_calls": [{ "id": "c1", "type": "function", "secret": "x",
+                "function": { "name": "f", "arguments": "{}", "path": "/home/someone" } }] });
+        assert_eq!(
+            completion(&called, "m1", "host-id", 9).unwrap()["choices"][0]["message"]["tool_calls"],
+            json!([{ "id": "c1", "type": "function", "function": { "name": "f", "arguments": "{}" } }])
+        );
+
+        let mut chunks = Chunks::new("m1", "host-id", 9);
         let first = chunks.next(&json!({ "id": "a", "created": 1, "model": "file.gguf",
             "choices": [{ "index": 0, "delta": { "role": "assistant", "content": "He" } }] }));
         assert_eq!(
             first,
-            json!({ "id": "a", "object": "chat.completion.chunk", "created": 9, "model": "m1",
+            json!({ "id": "host-id", "object": "chat.completion.chunk", "created": 9, "model": "m1",
                 "choices": [{ "index": 0, "delta": { "role": "assistant", "content": "He" },
                     "finish_reason": null }], "usage": null })
         );
         let last = chunks.next(&json!({ "id": "other", "choices": [],
             "usage": { "prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5 } }));
-        assert_eq!(last["id"], "a");
+        assert_eq!(last["id"], "host-id");
         assert_eq!(last["choices"], json!([]));
         assert_eq!(last["usage"]["total_tokens"], 5);
     }

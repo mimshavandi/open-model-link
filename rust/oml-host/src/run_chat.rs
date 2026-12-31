@@ -75,7 +75,9 @@ pub struct ChatLimits {
     pub start: Duration,
     /// The longest silence between two chunks.
     pub idle: Duration,
-    /// How long the model server has for an answer that is not streamed, and for embeddings.
+    /// How long an answer may take in all: one that is not streamed, embeddings, and a
+    /// streamed one from the moment it begins. A model that never stops can't keep the
+    /// host from other requests.
     pub whole: Duration,
     /// How long the app has to take a chunk. An app that stops reading is cancelled.
     pub write: Duration,
@@ -85,7 +87,7 @@ pub struct ChatLimits {
 
 impl Default for ChatLimits {
     /// An hour in the queue, 10 minutes for an answer to begin, 2 minutes between chunks,
-    /// 30 minutes for an answer that is not streamed, 30 seconds for the app to take a
+    /// 30 minutes for a whole answer, streamed or not, 30 seconds for the app to take a
     /// chunk, queue feedback every 2 seconds.
     fn default() -> Self {
         Self {
@@ -104,6 +106,19 @@ impl Default for ChatLimits {
 struct Place {
     host: Arc<Host>,
     id: String,
+    /// Reads the clock, in Unix seconds.
+    now: fn() -> u64,
+}
+
+impl Place {
+    fn turn(&self) -> Turn {
+        self.host.turn(&self.id, (self.now)())
+    }
+
+    /// The id the app sees for this answer.
+    fn answer_id(&self) -> String {
+        format!("chatcmpl-{}", self.id.trim_start_matches("req_"))
+    }
 }
 
 impl Drop for Place {
@@ -143,13 +158,13 @@ fn revoked() -> ApiError {
 }
 
 /// Resolves when the request is no longer the host's: its app's grant ended.
-async fn gone(host: &Host, id: &str) {
+async fn gone(place: &Place) {
     loop {
         tokio::select! {
-            () = host.queue_changed() => {}
+            () = place.host.queue_changed() => {}
             () = tokio::time::sleep(Duration::from_millis(250)) => {}
         }
-        if host.turn(id) == Turn::Gone {
+        if place.turn() == Turn::Gone {
             return;
         }
     }
@@ -167,15 +182,14 @@ fn backend_error(backend: &dyn Backend, error: &BackendError) -> ApiError {
 /// into that stream each time they are worth sending (04 §4.4). `Err(None)`: the app has
 /// gone.
 async fn wait_for_turn(
-    host: &Host,
-    id: &str,
+    place: &Place,
     limits: &ChatLimits,
     feedback: Option<&BodySender>,
 ) -> Result<(), Option<ApiError>> {
     let give_up = Instant::now() + limits.queue_wait;
     let mut last_sent: Option<(Instant, u64, Option<u64>)> = None;
     loop {
-        match host.turn(id) {
+        match place.turn() {
             Turn::Start => return Ok(()),
             Turn::Gone => return Err(Some(revoked())),
             Turn::Wait {
@@ -210,7 +224,7 @@ async fn wait_for_turn(
         // A change wakes this; the sleep bounds a wake-up that came between the question
         // and the wait.
         tokio::select! {
-            () = host.queue_changed() => {}
+            () = place.host.queue_changed() => {}
             () = tokio::time::sleep(Duration::from_millis(250)) => {}
         }
     }
@@ -257,10 +271,15 @@ async fn pump(
     place: Place,
 ) {
     let mut wait = limits.start;
+    let end_by = tokio::time::Instant::now() + limits.whole;
     loop {
         let next = tokio::select! {
             () = sender.closed() => return,
-            () = gone(&place.host, &place.id) => {
+            () = tokio::time::sleep_until(end_by) => {
+                backend.report("the answer took longer than the host allows");
+                return send_error(&sender, &limits, &unavailable("answer_too_long")).await;
+            }
+            () = gone(&place) => {
                 return send_error(&sender, &limits, &revoked()).await;
             }
             next = tokio::time::timeout(wait, chunks.recv()) => next,
@@ -298,7 +317,7 @@ async fn ask<T>(
     within: Duration,
 ) -> Result<T, ApiError> {
     let asked = tokio::select! {
-        () = gone(&place.host, &place.id) => return Err(revoked()),
+        () = gone(place) => return Err(revoked()),
         asked = tokio::time::timeout(within, answer) => asked,
     };
     match asked {
@@ -337,6 +356,7 @@ pub async fn answer_ticket(
     let place = Place {
         host,
         id: ticket.id.clone(),
+        now,
     };
     match ticket.plan {
         Planned::Chat(plan) => {
@@ -352,7 +372,7 @@ async fn answer_embeddings(
     plan: EmbeddingsPlan,
     limits: ChatLimits,
 ) -> Response<Body> {
-    if let Err(error) = wait_for_turn(&place.host, &place.id, &limits, None).await {
+    if let Err(error) = wait_for_turn(&place, &limits, None).await {
         return error_response(&error.unwrap_or_else(failed));
     }
     let asking = backend.embeddings(plan.request.clone());
@@ -377,15 +397,14 @@ async fn answer_chat(
     limits: ChatLimits,
     now: fn() -> u64,
 ) -> Response<Body> {
-    let host = place.host.clone();
-    let rebuild = Chunks::new(&plan.model, now());
+    let rebuild = Chunks::new(&plan.model, &place.answer_id(), now());
 
-    if plan.stream && queue_events && host.turn(&place.id) != Turn::Start {
+    if plan.stream && queue_events && place.turn() != Turn::Start {
         let (sender, response) = sse_head();
         tokio::spawn(async move {
             let waited = tokio::select! {
                 () = sender.closed() => Err(None),
-                waited = wait_for_turn(&host, &place.id, &limits, Some(&sender)) => waited,
+                waited = wait_for_turn(&place, &limits, Some(&sender)) => waited,
             };
             match waited {
                 Ok(()) => {}
@@ -410,7 +429,7 @@ async fn answer_chat(
         return response;
     }
 
-    if let Err(error) = wait_for_turn(&host, &place.id, &limits, None).await {
+    if let Err(error) = wait_for_turn(&place, &limits, None).await {
         return error_response(&error.unwrap_or_else(failed));
     }
     let within = if plan.stream {
@@ -426,13 +445,15 @@ async fn answer_chat(
             tokio::spawn(pump(sender, chunks, rebuild, limits, backend, place));
             response
         }
-        (Ok(ChatAnswer::Whole(answer)), false) => match completion(&answer, &plan.model, now()) {
-            Ok(answer) => json_response(&answer),
-            Err(problem) => {
-                backend.report(&problem.to_string());
-                error_response(&failed())
+        (Ok(ChatAnswer::Whole(answer)), false) => {
+            match completion(&answer, &plan.model, &place.answer_id(), now()) {
+                Ok(answer) => json_response(&answer),
+                Err(problem) => {
+                    backend.report(&problem.to_string());
+                    error_response(&failed())
+                }
             }
-        },
+        }
         (Ok(_), _) => {
             backend.report(WRONG_FORM);
             error_response(&failed())

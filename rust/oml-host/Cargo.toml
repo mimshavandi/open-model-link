@@ -1,6 +1,6 @@
 [package]
 name = "oml-host"
-description = "Open Model Link host side: pairing, grants, revocation and the Core endpoints, for a runtime to embed."
+description = "Open Model Link host side: pairing, grants, revocation, the Core endpoints, and chat and embeddings in front of a model server, for a runtime to embed."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
