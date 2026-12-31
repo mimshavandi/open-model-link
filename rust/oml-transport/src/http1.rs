@@ -11,7 +11,7 @@ use http::{HeaderValue, Request, Response, header};
 use http_body_util::{BodyExt, Full};
 use hyper::body::{Frame, Incoming};
 use hyper_util::rt::TokioIo;
-use iroh::endpoint::{Connection, PathId, RecvStream, SendStream};
+use iroh::endpoint::{Connection, RecvStream, SendStream};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
@@ -112,9 +112,15 @@ pub const PROBE: Duration = Duration::from_secs(3);
 /// timeouts if that is longer. A retransmit timeout is taken as three round trips, a
 /// cautious stand-in for QUIC's own (RFC 9002 §6.2: the smoothed round trip, four times
 /// its variation and the peer's ack delay). So on a slow link the peer has had several
-/// retransmits to answer before it is given up.
+/// retransmits to answer before it is given up. The round trip is the largest over the
+/// connection's open paths, so a path that has closed (multipath) is not counted.
 pub fn probe_wait(connection: &Connection) -> Duration {
-    let rtt = connection.rtt(PathId::ZERO).unwrap_or_default();
+    let paths = connection.paths();
+    let rtt = paths
+        .iter()
+        .map(|path| path.rtt())
+        .max()
+        .unwrap_or_default();
     PROBE.max(rtt * 3 * 6)
 }
 

@@ -660,3 +660,92 @@ async fn a_chat_never_waits_beyond_its_limits_without_progress() {
     client.close().await;
     host.close().await;
 }
+
+/// A scripted host on a runtime of its own, and a way to end that runtime abruptly: the
+/// host is gone at once and says nothing, as when its process is killed.
+fn start_host_to_kill() -> (Arc<Script>, std::sync::mpsc::Sender<()>) {
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let (kill_tx, kill_rx) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (host, script) = runtime.block_on(start_host());
+        ready_tx.send(script).unwrap();
+        let _ = kill_rx.recv();
+        // Drops every task and socket without sending anything.
+        std::mem::forget(host);
+        runtime.shutdown_background();
+    });
+    (ready_rx.recv().unwrap(), kill_tx)
+}
+
+/// The client watches for a gone host only on a chat over a connection that has carried a
+/// request before: not on the first chat of a connection, and never on `call` (pairing and
+/// the rest). Each case kills the host before the request; with the probe the request ends
+/// after about `PROBE` as `ConnectionLost`, without it only at the response wait.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_chat_on_a_used_connection_watches_for_a_gone_host() {
+    let response = Duration::from_secs(6);
+    let timeouts = Timeouts {
+        response,
+        ..Timeouts::default()
+    };
+    let ask = json!({"model": "writer", "messages": [{"role": "user", "content": "Hi"}]});
+    let case = |chat_first: bool, chat_after: bool| {
+        let ask = ask.clone();
+        async move {
+            let (script, kill) = start_host_to_kill();
+            let client = Client::with_timeouts(&APP_KEY, timeouts).await.unwrap();
+            let connection = client
+                .connect(&script.host_id, &script.offer.addrs)
+                .await
+                .unwrap();
+            if chat_first {
+                let mut stream = connection.chat_stream(&ask, None).await.unwrap();
+                while stream.next().await.unwrap().is_some() {}
+            }
+            kill.send(()).unwrap();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let started = std::time::Instant::now();
+            let failed = if chat_after {
+                connection.chat_stream(&ask, None).await.err()
+            } else {
+                connection
+                    .call(Method::GET, "/oml/v0/teapot", None)
+                    .await
+                    .err()
+            };
+            let waited = started.elapsed();
+            client.close().await;
+            (failed, waited)
+        }
+    };
+    let (first_chat, second_chat, call) =
+        tokio::join!(case(false, true), case(true, true), case(true, false));
+
+    let (failed, waited) = first_chat;
+    assert!(failed.is_some());
+    assert!(
+        waited >= response - Duration::from_millis(500),
+        "first chat: {waited:?}"
+    );
+
+    let (failed, waited) = second_chat;
+    assert!(
+        matches!(failed, Some(ClientError::ConnectionLost)),
+        "{failed:?}"
+    );
+    assert!(
+        waited >= oml_transport::PROBE && waited <= oml_transport::PROBE + Duration::from_secs(1),
+        "second chat: {waited:?}"
+    );
+
+    let (failed, waited) = call;
+    assert!(failed.is_some());
+    assert!(
+        waited >= response - Duration::from_millis(500),
+        "call: {waited:?}"
+    );
+}
