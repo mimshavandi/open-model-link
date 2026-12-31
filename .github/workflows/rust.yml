@@ -51,6 +51,10 @@ jobs:
             exit 1
           fi
           grep -q "can't be part of a release build" refused.log || { cat refused.log; exit 1; }
+      # oml-client-ffi only denies `unsafe`, because UniFFI's generated code uses it. This
+      # fails if any is written by hand in the crate.
+      - name: No hand-written unsafe in oml-client-ffi
+        run: sh scripts/no-unsafe.sh
       - name: cargo-deny (licences, advisories, sources)
         run: |
           cargo install --locked cargo-deny@0.22.0
@@ -94,6 +98,25 @@ jobs:
         if: always()
         working-directory: conformance
         run: cat host.log || true
+
+  # The Swift bindings of oml-client-ffi are written from the built library and compiled,
+  # together with the example that uses them. Nothing is run: that would need a host.
+  swift-bindings:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust toolchain (pinned)
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup default 1.100.0
+      - name: Write the Swift bindings and compile them
+        run: sh scripts/check-swift-bindings.sh
 
   # The example client reads the offer through a branch that exists only on Windows. This
   # builds it there and runs the program with piped input.

@@ -7,6 +7,7 @@ Rust implementations of [Open Model Link](../README.md), licensed under the [Apa
 | [`oml-proto`](oml-proto/) | The rules that need no network: the pairing offer (spec 01 §1.2), the proof, check phrase and manifest digest (01 §1.3, §1.5), I-JSON parsing and the manifest checks (03 §3.1, §3.2), the API error types and order of checks (04 §4.9), and cleaning declared text before it is shown (01 §1.4). |
 | [`oml-transport`](oml-transport/) | The transport (spec 02): an [iroh](https://github.com/n0-computer/iroh) endpoint for a host or an app, dialling by endpoint id with ALPN `oml/0.1`, and one HTTP/1.1 exchange per QUIC stream for both sides, with streamed bodies and cancelling by closing the stream. |
 | [`oml-client`](oml-client/) | The app side: connect to a host, the pairing calls with the check phrase, JSON calls, a streamed chat with queue feedback, typed errors, and timings for every exchange. |
+| [`oml-client-ffi`](oml-client-ffi/) | The app side for Swift and Kotlin: `oml-client` behind an interface that [UniFFI](https://github.com/mozilla/uniffi-rs) turns into those languages. See [Bindings for Swift and Kotlin](#bindings-for-swift-and-kotlin). |
 | [`oml-cli`](oml-cli/) | `oml`, an example client for the terminal: `oml pair`, `oml models`, `oml chat`, `oml get` and `oml forget`. |
 | [`oml-host`](oml-host/) | The host side, for a runtime to embed: pairing with its checks and rate limits, grants, revocation and the Core endpoints (07 §7.1) as a state machine with no network in it; chat and embeddings (04 §4.5, §4.6) checked against the grant, with a queue, the app's request limits, streaming and cancelling, in front of a model server the runtime supplies (`Backend`); and a server that runs it all over the transport with limits on connections, requests and time. |
 | [`oml-ref-host`](oml-ref-host/) | `oml-ref-host`, a reference host for the terminal: pairing offers as a QR code and text, the approval screen (01 §1.4), grants in a file, `list` and `revoke`. With `--upstream` it serves chat and embeddings through an OpenAI-compatible model server on the same computer, and claims the Chat profile. |
@@ -54,6 +55,33 @@ cargo run -p oml-cli -- forget
 `oml forget` drops the paired host and its grant from this computer, and keeps the key. It tells the host nothing: the host lists the app until its user revokes it there.
 
 It keeps the app key and the paired host in a state folder (`.oml`, or `--state <folder>`), which it creates for its owner only, with owner-only files, on Unix; an existing folder that other users can open is refused. On Windows they have the parent folder's permissions. A real app keeps its key in the system's key store instead. The offer text is read into a buffer that is cleared after use, straight from the file or from standard input with no other buffer in between. What the host sends is printed with control and invisible characters removed; a model's answer keeps its line breaks.
+
+## Bindings for Swift and Kotlin
+
+`oml-client-ffi` is the client for a phone app. Its interface is small: `generateKey`, `parseOffer`, and the objects `OmlClient` (pair, connect), `Pairing` (the check phrase, wait for the person), `HostLink` (any call, a streamed chat) and `ChatAnswer` (next event, cancel, timings). JSON crosses as text. [`examples/Use.swift`](oml-client-ffi/examples/Use.swift) shows pairing and a chat.
+
+```sh
+cd rust
+cargo build -p oml-client-ffi --features bindgen
+target/debug/uniffi-bindgen generate --library target/debug/liboml_client_ffi.dylib \
+    --language swift --language kotlin --out-dir bindings   # .so on Linux
+```
+
+What an app must do itself:
+
+- **Keep the key.** `generateKey` returns 32 bytes; the library holds them in memory only while a client lives and stores nothing. Store the key where it never leaves the device: on iOS a Keychain item that is for this device only and not synchronised, on Android a key wrapped by the Keystore, and outside any backup. One key pairs with one host.
+- **Confirm the host's name.** `parseOffer` gives the name with control and direction-override characters removed. It is not verified: show it labelled so, and ask before `pair`.
+- **Show the check phrase** from `Pairing.phrase` until `wait` returns, so the person can compare it with the one on the host.
+- **Save the host's id and addresses** after pairing, for `connect`.
+- **Close the client** with `close` when done with it, and **limit a long answer**: `chat` takes a limit on a whole answer in milliseconds; without one, a host that keeps sending text is not stopped.
+- **Treat text from the host as text from outside.** Error messages are cleaned and cut before they reach the app; an answer's text and an error's details are passed on as the host sent them.
+- **Stop on a lost grant.** When `needsPairingAgain` says yes for an error, don't retry: ask the person to pair again.
+
+What this is not yet: a Swift package, an Android library or a module for React Native. The crate builds as a static library (`staticlib`) for an iOS app and as a dynamic one (`cdylib`) for Android; packaging those is later work.
+
+**Licence of the bindings.** `oml-client-ffi` uses [UniFFI](https://github.com/mozilla/uniffi-rs) (MPL-2.0) unchanged. The generated Swift and Kotlin files contain UniFFI's template code, so treat them as Apache-2.0 AND MPL-2.0. They are not kept in this repository. Don't edit them by hand: generate them again, and note that UniFFI 0.32.2 wrote them. An app that ships the library or the bindings lists UniFFI (MPL-2.0) and where its source is in its third-party notices.
+
+`scripts/check-swift-bindings.sh` writes the Swift bindings and checks that they compile together with the example. `scripts/no-unsafe.sh` checks that no `unsafe` is written by hand in the crate: it is the one crate that can only deny the lint instead of forbidding it, because UniFFI's generated code uses `unsafe`.
 
 ## The reference host
 
@@ -160,6 +188,8 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo deny check   # licences, advisories and sources (deny.toml)
+sh scripts/no-unsafe.sh
+sh scripts/check-swift-bindings.sh   # needs a Swift compiler
 ```
 
 The transport, client and host tests run two iroh endpoints in one process on loopback, one test runs the reference host program itself and pairs with it, and another chats through it with a model server made up for the test. The other tests read the conformance suite's manifest fixtures and the pairing test vectors in [conformance/fixtures/](../conformance/fixtures/), so both implementations are checked against the same data.
