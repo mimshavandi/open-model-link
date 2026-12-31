@@ -96,6 +96,11 @@ cargo run -p oml-ref-host -- revoke <app id>
 
 `--listen` names each local address the host listens on; it listens nowhere else, uses no relay, publishes no address and opens no port on the router (02 §2.5). The offer carries those addresses.
 
+Two things on the computer's side can keep a phone from reaching the host, with nothing in the host's output to say so:
+
+- **macOS asks first.** A host started from a terminal or a developer tool can make macOS ask "Allow … to find devices on local networks?". Until that is answered (in the prompt, or under System Settings > Privacy & Security > Local Network), phones on the network cannot reach the host. Pairing then fails on the phone as `unreachable`.
+- **A phone's personal hotspot can be IPv6 only.** On such a hotspot the computer's IPv4 address is a translation address (for example `192.0.0.2/32`) that the phone cannot reach. Listen on the computer's global IPv6 address instead, so that the offer carries it: `--listen [2001:db8::20]:4433`. A global IPv6 address can be reached from outside the local network when the router doesn't filter incoming IPv6, so the host then stops being local-only in practice, although it still opens no port itself. Use it only on a network you trust, or after checking the router's firewall, and stop the host afterwards. Pairing still decides who may use the host: an app without a grant gets nothing but the pairing request, which the person on the host has to approve.
+
 `pair` (or `run`, and then typing `pair`) shows a pairing offer as a QR code and as text. It works once and for five minutes. When an app answers it, the host shows the approval screen of 01 §1.4:
 
 - each capability with its purpose, constraints and whether the app requires it, and only the host's models that meet the constraints, with a plain warning for a model that runs elsewhere;
