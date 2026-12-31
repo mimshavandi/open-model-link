@@ -418,20 +418,29 @@ fn objects_can_be_let_go_outside_the_runtime() {
         assert!(answer.next().await.unwrap().is_some());
         (running, client, link, answer)
     });
-    // Everything at once, and the client without `close`: the host is still told.
-    std::thread::spawn(move || {
-        drop(answer);
-        drop(link);
-        drop(client);
-    })
-    .join()
-    .unwrap();
+    // Only the client is let go, without `close`; the link and the answer are kept. The
+    // host is told all the same, because the client closes its connections.
+    std::thread::spawn(move || drop(client)).join().unwrap();
     runtime.block_on(async {
         let started = Instant::now();
         while running.fake.cancelled.load(Ordering::Relaxed) == 0 {
             assert!(started.elapsed() < Duration::from_secs(5));
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        // What was made from the client has ended with it.
+        assert!(answer.next().await.is_err());
+        assert!(
+            link.call("GET".into(), "/oml/v0/host".into(), None)
+                .await
+                .is_err()
+        );
     });
+    // The rest, also on a thread of its own.
+    std::thread::spawn(move || {
+        drop(answer);
+        drop(link);
+    })
+    .join()
+    .unwrap();
     runtime.block_on(running.server.shutdown());
 }

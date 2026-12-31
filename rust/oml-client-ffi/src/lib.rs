@@ -20,6 +20,7 @@
 //! The code UniFFI generates for the foreign interface uses `unsafe`; none is written by
 //! hand in this crate, and `scripts/no-unsafe.sh` checks that.
 
+use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -38,8 +39,41 @@ uniffi::setup_scaffolding!();
 /// How often [`Pairing::wait`] asks the host whether the person has decided.
 const POLL_EVERY: Duration = Duration::from_secs(1);
 
-/// The longest one [`HostLink::call`] takes, however slowly the host sends its answer.
+/// The longest one [`HostLink::call`] takes, however slowly the host sends its answer. Also
+/// for [`Pairing::abandon`], and for [`HostLink::chat`] until the answer starts.
 const CALL_TOTAL: Duration = Duration::from_secs(5 * 60);
+
+/// The longest [`OmlClient::pair`] takes: connecting and sending the request.
+const PAIR_TOTAL: Duration = Duration::from_secs(60);
+
+/// The limits on a whole exchange. The client underneath limits each wait (to connect, for
+/// an answer to start, between two pieces of it); these stop a host that keeps every single
+/// wait short and still never finishes.
+#[derive(Debug, Clone, Copy)]
+struct Limits {
+    pair: Duration,
+    call: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            pair: PAIR_TOTAL,
+            call: CALL_TOTAL,
+        }
+    }
+}
+
+/// `work`, given up as [`OmlError::TimedOut`] after `limit`.
+async fn within<T>(
+    limit: Duration,
+    work: impl Future<Output = Result<T, ClientError>>,
+) -> Result<T, OmlError> {
+    match tokio::time::timeout(limit, work).await {
+        Ok(done) => Ok(done?),
+        Err(_) => Err(OmlError::TimedOut),
+    }
+}
 
 /// The most characters of a message from outside that reach the app.
 const MAX_MESSAGE_CHARS: usize = 500;
@@ -199,7 +233,7 @@ pub struct OfferInfo {
 
 fn read_offer(text: &str) -> Result<Offer, OmlError> {
     Offer::parse(text.trim()).map_err(|error| OmlError::OfferInvalid {
-        message: error.to_string(),
+        message: shown(&error.to_string(), MAX_MESSAGE_CHARS),
     })
 }
 
@@ -242,11 +276,33 @@ fn parse_json(text: &str, what: &str) -> Result<Value, OmlError> {
 
 /// One app install's endpoint, for one key. Call [`OmlClient::close`] when done with it.
 /// An object that is let go without that closes its connections too, a moment later.
+///
+/// Closing it, or letting go of it, ends every [`HostLink`], [`Pairing`] and
+/// [`ChatAnswer`] made from it: their calls then fail. Keep the client for as long as
+/// anything made from it is in use.
 #[derive(uniffi::Object)]
 pub struct OmlClient {
     client: Arc<Client>,
     /// Where the endpoint runs, for closing it when the object is let go.
     runtime: tokio::runtime::Handle,
+    limits: Limits,
+}
+
+impl OmlClient {
+    async fn start_with(secret_key: Vec<u8>, limits: Limits) -> Result<Arc<Self>, OmlError> {
+        let secret_key = Zeroizing::new(secret_key);
+        let mut key = Zeroizing::new([0u8; 32]);
+        if secret_key.len() != key.len() {
+            return Err(invalid("an app key is 32 bytes"));
+        }
+        key.copy_from_slice(&secret_key);
+        let client = Client::new(&key).await?;
+        Ok(Arc::new(Self {
+            client: Arc::new(client),
+            runtime: tokio::runtime::Handle::current(),
+            limits,
+        }))
+    }
 }
 
 impl Drop for OmlClient {
@@ -266,17 +322,7 @@ impl OmlClient {
     /// UniFFI made to hand the bytes over, and the app's own, are not this library's to wipe.
     #[uniffi::constructor(name = "start")]
     pub async fn start(secret_key: Vec<u8>) -> Result<Arc<Self>, OmlError> {
-        let secret_key = Zeroizing::new(secret_key);
-        let mut key = Zeroizing::new([0u8; 32]);
-        if secret_key.len() != key.len() {
-            return Err(invalid("an app key is 32 bytes"));
-        }
-        key.copy_from_slice(&secret_key);
-        let client = Client::new(&key).await?;
-        Ok(Arc::new(Self {
-            client: Arc::new(client),
-            runtime: tokio::runtime::Handle::current(),
-        }))
+        Self::start_with(secret_key, Limits::default()).await
     }
 
     /// This install's id, 64 lowercase hex digits: what the host lists the app under.
@@ -298,12 +344,17 @@ impl OmlClient {
         let offer = read_offer(&offer_text)?;
         let manifest = manifest::parse(manifest_json.as_bytes(), V01_TYPES)
             .map_err(|error| invalid(format!("the manifest can't be used: {error}")))?;
-        let connection = self.client.connect_to_offer(&offer, unix_now()).await?;
-        let pending = connection.pair(&offer, &manifest, unix_now()).await?;
+        let (connection, pending) = within(self.limits.pair, async {
+            let connection = self.client.connect_to_offer(&offer, unix_now()).await?;
+            let pending = connection.pair(&offer, &manifest, unix_now()).await?;
+            Ok((connection, pending))
+        })
+        .await?;
         Ok(Arc::new(Pairing {
             connection: Arc::new(connection),
             pending,
             addresses: offer.addrs.iter().map(ToString::to_string).collect(),
+            limits: self.limits,
         }))
     }
 
@@ -326,6 +377,7 @@ impl OmlClient {
         let connection = self.client.connect(&host, &addrs).await?;
         Ok(Arc::new(HostLink {
             connection: Arc::new(connection),
+            limits: self.limits,
         }))
     }
 
@@ -354,6 +406,7 @@ pub struct Pairing {
     connection: Arc<HostConnection>,
     pending: Pending,
     addresses: Vec<String>,
+    limits: Limits,
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -408,10 +461,11 @@ impl Pairing {
 
     /// Gives the request up; the host takes it off its approval screen.
     pub async fn abandon(&self) -> Result<(), OmlError> {
-        Ok(self
-            .connection
-            .abandon_pairing(&self.pending.pending_id)
-            .await?)
+        within(
+            self.limits.call,
+            self.connection.abandon_pairing(&self.pending.pending_id),
+        )
+        .await
     }
 
     /// The connection the request was made on, to go on with after approval.
@@ -419,6 +473,7 @@ impl Pairing {
     pub fn link(&self) -> Arc<HostLink> {
         Arc::new(HostLink {
             connection: self.connection.clone(),
+            limits: self.limits,
         })
     }
 }
@@ -436,6 +491,7 @@ pub struct Reply {
 #[derive(uniffi::Object)]
 pub struct HostLink {
     connection: Arc<HostConnection>,
+    limits: Limits,
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -465,9 +521,7 @@ impl HostLink {
             return Err(invalid("a path starts with / and is a valid URI path"));
         }
         let call = self.connection.call(method, &path, body.as_ref());
-        let reply = tokio::time::timeout(CALL_TOTAL, call)
-            .await
-            .map_err(|_| OmlError::TimedOut)??;
+        let reply = within(self.limits.call, call).await?;
         Ok(Reply {
             status: reply.status.as_u16(),
             json: reply.json.to_string(),
@@ -479,8 +533,9 @@ impl HostLink {
     /// With `max_wait_ms` the host answers `queue_busy` at once instead of making the
     /// request wait longer than that.
     ///
-    /// A host that goes quiet is given up on by the client's own limits. A host that keeps
-    /// sending text is not stopped unless `max_total_ms` is set: the answer then ends as
+    /// A host that goes quiet is given up on by the client's own limits, and one that has
+    /// not started its answer after five minutes too. A host that keeps sending text is not
+    /// stopped unless `max_total_ms` is set: the call or the answer then ends as
     /// [`OmlError::TimedOut`] that long after this call. An app that sets no limit should
     /// limit what it keeps of the answer itself.
     pub async fn chat(
@@ -493,7 +548,15 @@ impl HostLink {
             .and_then(|ms| tokio::time::Instant::now().checked_add(Duration::from_millis(ms)));
         let body = parse_json(&body_json, "the request")?;
         let max_wait = max_wait_ms.map(Duration::from_millis);
-        let stream = self.connection.chat_stream(&body, max_wait).await?;
+        // Until the answer starts: the limit of a call, or the app's own if that is shorter.
+        let starting = self.connection.chat_stream(&body, max_wait);
+        let start_by = tokio::time::Instant::now() + self.limits.call;
+        let start_by = end_by.map_or(start_by, |end_by| end_by.min(start_by));
+        let stream = within(
+            start_by.saturating_duration_since(tokio::time::Instant::now()),
+            starting,
+        )
+        .await?;
         let timings = stream.timings().into();
         let (cancel, _) = watch::channel(false);
         Ok(Arc::new(ChatAnswer {
@@ -638,6 +701,9 @@ impl ChatAnswer {
         *self.timings.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
+
+#[cfg(test)]
+mod slow_host;
 
 #[cfg(test)]
 mod tests {
