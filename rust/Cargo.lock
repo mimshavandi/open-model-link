@@ -2224,6 +2224,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "oml-client"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "http",
+ "http-body-util",
+ "oml-proto",
+ "oml-transport",
+ "serde_json",
+ "thiserror 2.0.27",
+ "tokio",
+]
+
+[[package]]
 name = "oml-proto"
 version = "0.1.0"
 dependencies = [

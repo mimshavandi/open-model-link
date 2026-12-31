@@ -1,0 +1,25 @@
+[package]
+name = "oml-client"
+description = "Open Model Link app-side client: connect to a host, pair, and call its API with streaming and timings."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytes.workspace = true
+http.workspace = true
+oml-proto = { path = "../oml-proto" }
+oml-transport = { path = "../oml-transport" }
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+http-body-util.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[lints]
+workspace = true

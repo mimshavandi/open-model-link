@@ -10,9 +10,7 @@
 
 use std::net::SocketAddr;
 
-use iroh::endpoint::{
-    Connection, NetReportConfig, PortmapperConfig, RecvStream, SendStream, VarInt, presets,
-};
+use iroh::endpoint::{NetReportConfig, PortmapperConfig, RecvStream, SendStream, VarInt, presets};
 use iroh::{EndpointAddr, PublicKey, RelayMode, SecretKey};
 use oml_proto::EndpointId;
 
@@ -20,6 +18,7 @@ mod http1;
 
 pub use http1::{Body, BodySender, ExchangeError, RequestBody, ResponseBody, exchange, serve};
 pub use iroh::Endpoint;
+pub use iroh::endpoint::Connection;
 
 /// The ALPN identifier of this draft (§2.1).
 pub const ALPN: &[u8] = b"oml/0.1";

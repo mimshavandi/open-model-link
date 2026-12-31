@@ -1,11 +1,11 @@
 //! API errors (§4.9): the types, their HTTP status, the response shape and the order in
 //! which a host checks a request.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 /// Every error type of §4.9.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorType {
     InvalidRequest,
@@ -121,6 +121,25 @@ impl ApiError {
         self.kind.status()
     }
 
+    /// Reads an error answer, as an app receives it. `None` when the body is not an error of a
+    /// type this draft defines.
+    pub fn from_json(body: &Value) -> Option<Self> {
+        let error = body.get("error")?;
+        Some(Self {
+            kind: ErrorType::deserialize(error.get("type")?).ok()?,
+            message: error.get("message")?.as_str()?.to_owned(),
+            param: error
+                .get("param")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            oml: error
+                .get("oml")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default(),
+        })
+    }
+
     /// The response body.
     pub fn to_json(&self) -> Value {
         let mut body = serde_json::json!({
@@ -159,6 +178,23 @@ mod tests {
                 "oml": {"capability": {"id": "search", "type": "embeddings"}}
             }})
         );
+    }
+
+    #[test]
+    fn an_error_answer_reads_back_as_it_was_written() {
+        let err = ApiError::new(ErrorType::QueueBusy, "Busy.")
+            .with_detail("position", 3)
+            .with_detail("estimated_wait_ms", Value::Null);
+        assert_eq!(ApiError::from_json(&err.to_json()), Some(err));
+        let plain = ApiError::new(ErrorType::UnsupportedParameter, "No.").with_param("n");
+        assert_eq!(ApiError::from_json(&plain.to_json()), Some(plain));
+        for not_an_error in [
+            serde_json::json!({"error": {"type": "made_up", "message": "x"}}),
+            serde_json::json!({"error": {"type": "internal"}}),
+            serde_json::json!({"id": "chatcmpl-1"}),
+        ] {
+            assert_eq!(ApiError::from_json(&not_an_error), None);
+        }
     }
 
     #[test]
