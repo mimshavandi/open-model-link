@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from oml_conformance import jcs, manifest_rules
+from oml_conformance import jcs, manifest_rules, offer
 
 VECTORS = json.loads(
     (Path(__file__).resolve().parents[2] / "fixtures" / "vectors" / "pairing.json").read_text(encoding="utf-8")
@@ -47,3 +47,15 @@ def test_pairing_vector(case):
 
 def test_one_vector_has_a_phrase_with_leading_zeros():
     assert any(c["check_phrase"].startswith("0") for c in VECTORS["pairing"])
+
+
+@pytest.mark.parametrize("case", VECTORS["offers"]["valid"], ids=lambda c: c["uri"][-24:])
+def test_valid_offer_vector(case):
+    expected = {k: case[k] for k in ("host_id", "secret", "expires_at", "addrs", "relay", "name")}
+    assert offer.parse(case["uri"]) == expected
+
+
+@pytest.mark.parametrize("case", VECTORS["offers"]["invalid"], ids=lambda c: c["why"])
+def test_invalid_offer_vector(case):
+    with pytest.raises(offer.OfferError):
+        offer.parse(case["uri"])

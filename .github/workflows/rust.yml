@@ -23,10 +23,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Rust toolchain (the runner's rustup)
+      # Pinned, so a new clippy or rustfmt release can't turn a pull request red by itself.
+      # Raise it in its own change.
+      - name: Rust toolchain (pinned)
         run: |
-          rustup toolchain install stable --profile minimal --component rustfmt,clippy
-          rustup default stable
+          rustup toolchain install 1.100.0 --profile minimal --component rustfmt,clippy
+          rustup default 1.100.0
           rustc --version
       - name: Format
         run: cargo fmt --all --check
@@ -38,3 +40,22 @@ jobs:
         run: |
           cargo install --locked cargo-deny@0.22.0
           cargo deny --locked check
+
+  # The crates say they build with Rust 1.91 (rust-version in rust/Cargo.toml). This checks it.
+  msrv:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust toolchain (the minimum version)
+        run: |
+          rustup toolchain install 1.91.1 --profile minimal
+          rustup default 1.91.1
+          rustc --version
+      - name: Check
+        run: cargo check --locked --workspace --all-targets

@@ -1,11 +1,11 @@
 //! API errors (§4.9): the types, their HTTP status, the response shape and the order in
 //! which a host checks a request.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 /// Every error type of §4.9.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorType {
     InvalidRequest,
@@ -75,6 +75,16 @@ impl ErrorType {
     }
 }
 
+/// The error a host answers when a request breaks several rules: the one whose check comes
+/// first in the order of §4.9. An error outside that order (for example `job_not_found`)
+/// comes from an endpoint's own logic, which runs after the ordered checks, so it is chosen
+/// only when nothing ordered failed.
+pub fn first_failing(errors: impl IntoIterator<Item = ApiError>) -> Option<ApiError> {
+    errors
+        .into_iter()
+        .min_by_key(|e| e.kind.check_rank().unwrap_or(u8::MAX))
+}
+
 /// An error answer: `{"error": {"type", "code", "message", "param", "oml"}}` (§4.9). `code`
 /// repeats `type`. `oml` is left out when it has no details.
 #[derive(Debug, Clone, PartialEq)]
@@ -109,6 +119,25 @@ impl ApiError {
 
     pub const fn status(&self) -> u16 {
         self.kind.status()
+    }
+
+    /// Reads an error answer, as an app receives it. `None` when the body is not an error of a
+    /// type this draft defines.
+    pub fn from_json(body: &Value) -> Option<Self> {
+        let error = body.get("error")?;
+        Some(Self {
+            kind: ErrorType::deserialize(error.get("type")?).ok()?,
+            message: error.get("message")?.as_str()?.to_owned(),
+            param: error
+                .get("param")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            oml: error
+                .get("oml")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default(),
+        })
     }
 
     /// The response body.
@@ -152,6 +181,23 @@ mod tests {
     }
 
     #[test]
+    fn an_error_answer_reads_back_as_it_was_written() {
+        let err = ApiError::new(ErrorType::QueueBusy, "Busy.")
+            .with_detail("position", 3)
+            .with_detail("estimated_wait_ms", Value::Null);
+        assert_eq!(ApiError::from_json(&err.to_json()), Some(err));
+        let plain = ApiError::new(ErrorType::UnsupportedParameter, "No.").with_param("n");
+        assert_eq!(ApiError::from_json(&plain.to_json()), Some(plain));
+        for not_an_error in [
+            serde_json::json!({"error": {"type": "made_up", "message": "x"}}),
+            serde_json::json!({"error": {"type": "internal"}}),
+            serde_json::json!({"id": "chatcmpl-1"}),
+        ] {
+            assert_eq!(ApiError::from_json(&not_an_error), None);
+        }
+    }
+
+    #[test]
     fn without_details_there_is_no_oml_member() {
         let body = ApiError::new(ErrorType::UnsupportedParameter, "No.")
             .with_param("n")
@@ -160,10 +206,64 @@ mod tests {
         assert!(body["error"].get("oml").is_none());
     }
 
+    fn answered(broken: &[ErrorType]) -> ErrorType {
+        first_failing(broken.iter().map(|&t| ApiError::new(t, "x")))
+            .unwrap()
+            .kind
+    }
+
+    /// Requests that break several rules at once, with the answer §4.9 requires for each.
     #[test]
-    fn the_order_of_checks_is_the_spec_list() {
+    fn a_request_that_breaks_several_rules_gets_the_first_failing_check() {
         use ErrorType::*;
-        let order = [
+        // A revoked grant is answered before anything about the request.
+        assert_eq!(answered(&[UnknownEndpoint, GrantRevoked]), GrantRevoked);
+        // On the compatibility listener, a bad key comes before everything.
+        assert_eq!(answered(&[GrantRevoked, InvalidKey]), InvalidKey);
+        // A wrong method on an unknown path is an unknown path.
+        assert_eq!(
+            answered(&[MethodNotAllowed, UnknownEndpoint]),
+            UnknownEndpoint
+        );
+        // An oversized body is refused before it is read as JSON.
+        assert_eq!(
+            answered(&[InvalidRequest, PayloadTooLarge]),
+            PayloadTooLarge
+        );
+        // A model outside the grant, sent with an unsupported field: the grant comes first.
+        assert_eq!(
+            answered(&[UnsupportedParameter, OutsideGrant]),
+            OutsideGrant
+        );
+        // A granted capability with no model, sent with an unsupported field.
+        assert_eq!(
+            answered(&[UnsupportedParameter, CapabilityMissing]),
+            CapabilityMissing
+        );
+        // An unsupported field is reported before any limit or queue state.
+        assert_eq!(
+            answered(&[QueueBusy, RateLimited, UnsupportedParameter]),
+            UnsupportedParameter
+        );
+        assert_eq!(
+            answered(&[QueueBusy, QueueFull, ModelUnavailable, RateLimited]),
+            RateLimited
+        );
+        assert_eq!(
+            answered(&[QueueBusy, QueueFull, ModelUnavailable]),
+            ModelUnavailable
+        );
+        assert_eq!(answered(&[QueueBusy, QueueFull]), QueueFull);
+        // An endpoint's own error is answered only when no ordered check failed.
+        assert_eq!(answered(&[JobNotFound, OutsideGrant]), OutsideGrant);
+        assert_eq!(answered(&[JobNotFound]), JobNotFound);
+        assert!(first_failing([]).is_none());
+    }
+
+    #[test]
+    fn every_type_in_the_order_of_checks_has_its_own_place() {
+        use ErrorType::*;
+        let ordered = [
             InvalidKey,
             GrantRevoked,
             UnknownEndpoint,
@@ -178,8 +278,20 @@ mod tests {
             QueueFull,
             QueueBusy,
         ];
-        let ranks: Vec<_> = order.iter().map(|t| t.check_rank().unwrap()).collect();
-        assert!(ranks.windows(2).all(|w| w[0] < w[1]));
-        assert_eq!(Internal.check_rank(), None);
+        let mut ranks: Vec<_> = ordered.iter().map(|t| t.check_rank().unwrap()).collect();
+        ranks.sort_unstable();
+        ranks.dedup();
+        assert_eq!(ranks.len(), ordered.len());
+        for other in [
+            ManifestInvalid,
+            PairingFailed,
+            OfferUsed,
+            ConsentRequired,
+            JobNotFound,
+            Cancelled,
+            Internal,
+        ] {
+            assert_eq!(other.check_rank(), None);
+        }
     }
 }
