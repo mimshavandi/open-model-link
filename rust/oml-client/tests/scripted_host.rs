@@ -102,13 +102,19 @@ async fn handle(
             assert_eq!(headers["OML-Queue-Events"], "1");
             match body["model"].as_str().unwrap() {
                 "revoked" => error(ErrorType::GrantRevoked, "This app is no longer paired."),
-                // Comment lines for ever: "comments" sends ones that mean nothing, "queue"
-                // sends queue feedback and never an answer.
-                kind @ ("comments" | "queue") => {
-                    let line = if kind == "queue" {
-                        ": oml-queue {\"position\":1,\"estimated_wait_ms\":null}\n\n"
-                    } else {
-                        ": still here\n\n"
+                // The same line ten times a second until the app hangs up: "comments" sends
+                // comment lines that mean nothing, "queue" queue feedback and never an
+                // answer, "empty" chunks that carry nothing, "endless" real text.
+                kind @ ("comments" | "queue" | "empty" | "endless") => {
+                    let line = match kind {
+                        "queue" => ": oml-queue {\"position\":1,\"estimated_wait_ms\":null}\n\n",
+                        "empty" => {
+                            "data: {}\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"},\"finish_reason\":null}]}\n\n"
+                        }
+                        "endless" => {
+                            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"la \"}}]}\n\n"
+                        }
+                        _ => ": still here\n\n",
                     };
                     let (tx, stream) = Body::channel();
                     tokio::spawn(async move {
@@ -424,6 +430,7 @@ async fn silence_ends_a_call_but_waiting_in_the_queue_is_not_silence() {
         connect: Duration::from_secs(5),
         response: Duration::from_secs(5),
         idle: Duration::from_millis(300),
+        chat_total: None,
     };
     let client = Client::with_timeouts(&APP_KEY, quick).await.unwrap();
     let connection = client
@@ -518,12 +525,13 @@ async fn an_offer_from_outside_cannot_set_how_long_the_app_waits() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_host_cannot_hold_a_chat_open_without_an_answer() {
+async fn a_chat_never_waits_beyond_its_limits_without_progress() {
     let (host, script) = start_host().await;
     let quick = Timeouts {
         connect: Duration::from_secs(5),
-        response: Duration::from_secs(5),
+        response: Duration::from_millis(500),
         idle: Duration::from_millis(300),
+        chat_total: None,
     };
     let client = Client::with_timeouts(&APP_KEY, quick).await.unwrap();
     let connection = client
@@ -560,20 +568,73 @@ async fn a_host_cannot_hold_a_chat_open_without_an_answer() {
     );
     assert!(took < Duration::from_secs(2), "{took:?}");
 
-    // Queue feedback for ever: it is progress, but the answer must still start within the
-    // wait the app accepted plus the idle time.
+    // So are chunks that carry nothing: they reach the app, and the stream still ends
+    // after the idle time.
+    let (error, _, took) = drain("empty", None).await.unwrap_err();
+    assert!(
+        matches!(error, ClientError::TimedOut(d) if d == quick.idle),
+        "{error:?}"
+    );
+    assert!(took < Duration::from_secs(2), "{took:?}");
+
+    // Queue feedback without end: it is progress, but the first chunk with content must
+    // still come within one budget counted from sending the request: the wait the app
+    // accepted, the response time and one idle time.
     let accepted = Duration::from_millis(500);
+    let budget = accepted + quick.response + quick.idle;
     let (error, queue_events, took) = drain("queue", Some(accepted)).await.unwrap_err();
-    assert!(matches!(error, ClientError::TimedOut(_)), "{error:?}");
+    assert!(
+        matches!(error, ClientError::TimedOut(d) if d == budget),
+        "{error:?}"
+    );
     assert!(queue_events >= 3, "{queue_events}");
     assert!(
-        took >= accepted && took < Duration::from_secs(3),
+        took >= accepted && took < budget + Duration::from_millis(500),
         "{took:?}"
     );
 
     // A wait far beyond the cap is cut to an hour; nothing overflows.
     let (_, took) = drain("capped", Some(Duration::MAX)).await.unwrap();
     assert!(took < Duration::from_secs(2));
+
+    // Real text without end is not stopped by the limits above: that is the app's choice.
+    let mut stream = connection.chat_stream(&ask("endless"), None).await.unwrap();
+    let started = std::time::Instant::now();
+    while started.elapsed() < Duration::from_millis(900) {
+        assert!(matches!(stream.next().await, Ok(Some(ChatEvent::Chunk(_)))));
+    }
+    drop(stream);
+    client.close().await;
+
+    // With a limit on the whole chat it is, and so is a response that would start too late.
+    let limited = Timeouts {
+        chat_total: Some(Duration::from_millis(700)),
+        ..quick
+    };
+    let client = Client::with_timeouts(&APP_KEY, limited).await.unwrap();
+    let connection = client
+        .connect(&script.host_id, &script.offer.addrs)
+        .await
+        .unwrap();
+    let ask =
+        |model: &str| json!({"model": model, "messages": [{"role": "user", "content": "Hi"}]});
+    let mut stream = connection.chat_stream(&ask("endless"), None).await.unwrap();
+    let started = std::time::Instant::now();
+    let error = loop {
+        match stream.next().await {
+            Ok(Some(_)) => {}
+            other => break other.unwrap_err(),
+        }
+    };
+    assert!(
+        matches!(error, ClientError::TimedOut(d) if d == Duration::from_millis(700)),
+        "{error:?}"
+    );
+    let took = started.elapsed();
+    assert!(
+        took >= Duration::from_millis(500) && took < Duration::from_secs(2),
+        "{took:?}"
+    );
 
     client.close().await;
     host.close().await;
