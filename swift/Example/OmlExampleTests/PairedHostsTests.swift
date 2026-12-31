@@ -328,15 +328,34 @@ extension PairedHostsTests {
             steps.add(step)
         }
         guard case let .paired(host)? = steps.all.last else { return XCTFail("\(steps.all)") }
+        let file = directory.appendingPathComponent("hosts.json")
+        let hello = try chatBody(capability: "chat", messages: [("user", "Say hello.")])
+
+        // A kept connection is not used for a host that is no longer in the list, as one a
+        // chat kept while `forget` was removing the host.
+        let first = try await hosts.chat(
+            hostId: host.id, bodyJson: hello, maxWaitMs: nil, maxTotalMs: 60_000,
+            onDelta: { _, _ in }, onWaiting: { _, _ in })
+        XCTAssertTrue(first.complete)
+        let saved = try Data(contentsOf: file)
+        try Data("[]".utf8).write(to: file)
+        do {
+            _ = try await hosts.chat(
+                hostId: host.id, bodyJson: hello, maxWaitMs: nil, maxTotalMs: 60_000,
+                onDelta: { _, _ in }, onWaiting: { _, _ in })
+            XCTFail("a kept connection was used for a host not in the list")
+        } catch let error as HostError {
+            XCTAssertEqual(error.code, "not_paired")
+        }
+        try saved.write(to: file)
+
         // The host moves to an address where nothing answers, and the kept connection goes:
         // from now on each attempt to reach it waits out the connect time.
         await hosts.close()
-        let file = directory.appendingPathComponent("hosts.json")
         let moved = try String(contentsOf: file, encoding: .utf8)
             .replacingOccurrences(of: host.addresses[0], with: "127.0.0.1:9")
         try moved.write(to: file, atomically: true, encoding: .utf8)
 
-        let hello = try chatBody(capability: "chat", messages: [("user", "Say hello.")])
         let connecting = Task {
             try await hosts.chat(
                 hostId: host.id, bodyJson: hello, maxWaitMs: nil, maxTotalMs: 60_000,
@@ -367,6 +386,14 @@ extension PairedHostsTests {
         XCTAssertEqual(stopped.problem?.code, "cancelled", "stopped, not unreachable")
         let list = try await hosts.list()
         XCTAssertEqual(list, [])
+        do {
+            _ = try await hosts.chat(
+                hostId: host.id, bodyJson: hello, maxWaitMs: nil, maxTotalMs: 60_000,
+                onDelta: { _, _ in }, onWaiting: { _, _ in })
+            XCTFail("a chat with a forgotten host was sent")
+        } catch let error as HostError {
+            XCTAssertEqual(error.code, "not_paired")
+        }
         do {
             _ = try await hosts.forget(hostId: host.id)
             XCTFail("a forgotten host was forgotten again")

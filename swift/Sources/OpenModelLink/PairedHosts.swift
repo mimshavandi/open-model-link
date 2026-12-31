@@ -273,9 +273,10 @@ public actor PairedHosts {
     // MARK: Forgetting
 
     /// Removes the host and its key from this device. First asks the host to end the grant,
-    /// which needs the host to be reachable: with the host off or on another network, that
-    /// takes up to the connect wait (10 seconds) before the host is removed, so show that
-    /// something is happening. True when the host confirmed; with false, the host still
+    /// which needs the host to be reachable: before the host is removed that takes up to the
+    /// connect wait (10 seconds) with the host off or on another network, and up to the
+    /// response wait (30 seconds) with a host that is reached but doesn't answer. So show
+    /// that something is happening. True when the host confirmed; with false, the host still
     /// lists the app until its user revokes it there.
     ///
     /// A chat with the host that is running, or still connecting, is stopped and returns
@@ -310,6 +311,9 @@ public actor PairedHosts {
         await drop(hostId)
         try keys(for: hostId).delete()
         try save(try saved().filter { $0.id != hostId })
+        // A chat that finished connecting while the first drop waited kept its connection;
+        // with the key gone, nothing connects any more.
+        await drop(hostId)
         return told
     }
 
@@ -322,7 +326,8 @@ public actor PairedHosts {
         guard pairing == nil else {
             throw HostError(code: "invalid_input", message: "A pairing is running.")
         }
-        for answer in answers.values { answer.cancel() }
+        // Running chats, and chats still connecting, come back stopped.
+        for hostId in Array(busy.keys) { stopChat(hostId: hostId) }
         for hostId in Array(open.keys) { await drop(hostId) }
         // A pairing may have begun while this waited for the connections to close.
         guard pairing == nil else {
@@ -330,6 +335,9 @@ public actor PairedHosts {
         }
         try KeyStore.deleteAll(service: keychainService)
         if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
+        // Connections a chat kept while the drops above waited; with the keys gone, nothing
+        // connects any more.
+        for hostId in Array(open.keys) { await drop(hostId) }
     }
 
     // MARK: Chat
@@ -462,22 +470,20 @@ public actor PairedHosts {
     // MARK: Connections
 
     private func link(to hostId: String) async throws -> HostLink {
-        if let kept = open[hostId] { return kept.link }
-        guard let host = try saved().first(where: { $0.id == hostId }),
-            let key = try keys(for: hostId).load()
-        else {
-            throw HostError(
-                code: "not_paired", message: "This app is not paired with that host.",
-                needsPairingAgain: true)
+        let host = try saved().first(where: { $0.id == hostId })
+        if let kept = open[hostId] {
+            // A kept connection is used only while the host is still in the list.
+            if host != nil { return kept.link }
+            await drop(hostId)
+            throw Self.notPaired
         }
+        guard let host, let key = try keys(for: hostId).load() else { throw Self.notPaired }
         let client = try await OmlClient.start(secretKey: key)
         do {
             let link = try await client.connect(hostId: host.id, addresses: host.addresses)
             guard try keys(for: hostId).load() == key else {
                 // Forgotten or paired again while connecting: this key is no longer the one.
-                throw HostError(
-                    code: "not_paired", message: "This app is not paired with that host.",
-                    needsPairingAgain: true)
+                throw Self.notPaired
             }
             if let other = open[hostId] {
                 // Another request connected meanwhile: one connection per host is enough.
