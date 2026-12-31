@@ -32,3 +32,28 @@ final class InterfaceTests: XCTestCase {
         }
     }
 }
+
+/// What can be checked without an app. Reading and writing the Keychain is tested in the
+/// example app (Example/), because the Keychain refuses a test that has no app around it.
+final class KeyStoreTests: XCTestCase {
+    private let store = KeyStore(
+        service: "org.openmodellink.tests.\(UUID().uuidString)", account: "host")
+
+    func testAKeyOfTheWrongLengthIsNotStored() {
+        XCTAssertThrowsError(try store.save(Data([1, 2, 3]))) { error in
+            XCTAssertEqual(error as? KeyStoreError, .notAKey)
+        }
+    }
+
+    /// A Mac test program has no data protection Keychain: the store must refuse, and not
+    /// write to the login keychain instead.
+    #if os(macOS)
+        func testOnAMacWithoutTheEntitlementTheStoreRefuses() {
+            XCTAssertThrowsError(try store.save(generateKey())) { error in
+                guard case .keychain = error as? KeyStoreError else {
+                    return XCTFail("\(error)")
+                }
+            }
+        }
+    #endif
+}
