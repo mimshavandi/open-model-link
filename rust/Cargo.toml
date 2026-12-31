@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["oml-cli", "oml-client", "oml-host", "oml-proto", "oml-transport"]
+members = ["oml-cli", "oml-client", "oml-host", "oml-proto", "oml-ref-host", "oml-transport"]
 
 [workspace.package]
 version = "0.1.0"
@@ -22,6 +22,8 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 # Default features off: no port mapping in the build (spec 02 §2.5), no metrics.
 iroh = { version = "1.7", default-features = false, features = ["tls-aws-lc-rs"] }
 jsonschema = { version = "0.68", default-features = false }
+# Default features off: no image output, only the code's modules.
+qrcode = { version = "0.15", default-features = false }
 rand = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_jcs = "1.0"

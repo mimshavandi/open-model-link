@@ -7,7 +7,7 @@ The suite has two parts:
 - **Static checks** need no host. They check the manifest schema and the rules in [spec/03-manifest.md §3.1](../spec/03-manifest.md#31-what-the-manifest-is) that the schema can't express, that [schemas/openapi.yaml](../schemas/openapi.yaml) parses and is sound, and that the JSON examples in the spec text match the schemas.
 - **Host checks** send requests to a running host and check its answers against the spec text and the component schemas in `schemas/openapi.yaml`.
 
-It is written in Python (3.11 or later) with pytest. It can run against any host implementation that offers the test mode described below. It ships with a small stub host, used only to test the suite itself.
+It is written in Python (3.11 or later) with pytest. It can run against any host implementation that offers the test mode described below. It ships with a small stub host, used only to test the suite itself. The [reference host](../rust/README.md#test-mode) offers the test mode too, for the Core profile, and CI runs the host checks against it.
 
 ## Contents
 

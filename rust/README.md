@@ -8,8 +8,10 @@ Rust implementations of [Open Model Link](../README.md), licensed under the [Apa
 | [`oml-transport`](oml-transport/) | The transport (spec 02): an [iroh](https://github.com/n0-computer/iroh) endpoint for a host or an app, dialling by endpoint id with ALPN `oml/0.1`, and one HTTP/1.1 exchange per QUIC stream for both sides, with streamed bodies and cancelling by closing the stream. |
 | [`oml-client`](oml-client/) | The app side: connect to a host, the pairing calls with the check phrase, JSON calls, a streamed chat with queue feedback, typed errors, and timings for every exchange. |
 | [`oml-cli`](oml-cli/) | `oml`, an example client for the terminal: `oml pair` and `oml get`. |
+| [`oml-host`](oml-host/) | The host side, for a runtime to embed: pairing with its checks and rate limits, grants, revocation and the Core endpoints (07 §7.1) as a state machine with no network in it, and a server that runs it over the transport with limits on connections, requests and time. |
+| [`oml-ref-host`](oml-ref-host/) | `oml-ref-host`, a reference host for the terminal: pairing offers as a QR code and text, the approval screen (01 §1.4), grants in a file, `list` and `revoke`. It claims the Core profile only: it serves no model yet. |
 
-A host library and a reference host that forwards to a local OpenAI-compatible server follow.
+Chat, forwarded to a local OpenAI-compatible server, follows.
 
 ## What the transport leaves off
 
@@ -39,6 +41,60 @@ cargo run -p oml-cli -- get /oml/v0/capabilities
 
 It keeps the app key and the paired host in a state folder (`.oml`, or `--state <folder>`), which it creates for its owner only, with owner-only files, on Unix; an existing folder that other users can open is refused. On Windows they have the parent folder's permissions. A real app keeps its key in the system's key store instead. The offer text is read into a buffer that is cleared after use, straight from the file or from standard input with no other buffer in between. What the host sends is printed with control and invisible characters removed.
 
+## The reference host
+
+```sh
+cd rust
+cargo run -p oml-ref-host -- pair --listen 192.168.1.20:4433   # an address of this computer
+cargo run -p oml-ref-host -- list
+cargo run -p oml-ref-host -- revoke <app id>
+```
+
+`--listen` names each local address the host listens on; it listens nowhere else, uses no relay, publishes no address and opens no port on the router (02 §2.5). The offer carries those addresses.
+
+`pair` (or `run`, and then typing `pair`) shows a pairing offer as a QR code and as text. It works once and for five minutes. When an app answers it, the host shows the approval screen of 01 §1.4:
+
+- the app's name, developer and purpose, labelled as declared by the app and not verified, with control and invisible characters removed;
+- the check phrase;
+- each capability with its purpose, constraints and whether the app requires it, and only the host's models that meet the constraints, with a plain warning for a model that runs elsewhere;
+- the limits for the app.
+
+It then asks about each capability, lets you change the two request limits, and last asks you to type the check phrase. Only the phrase approves; anything else refuses. So an approval is always for the request whose phrase is on the screen, which must be the one the app shows. If input has ended (the host runs with no terminal), a pairing request is refused.
+
+While the host runs, type `pair`, `list`, `revoke <app id>` or `quit`. A revocation closes the app's connections at once and is saved before the next prompt. `oml-ref-host list` and `oml-ref-host revoke` as commands of their own are for a host that is not running: one program at a time works on a state folder, and a second one is refused.
+
+The state folder (`.oml-host`, or `--state <folder>`) is created for its owner only, with owner-only files, on Unix; an existing folder that other users can open is refused. It holds:
+
+- `key`: the host's long-term key. A real host keeps it in the system's key store;
+- `grants.json`: the grants, and for each ended grant the app id and the time and nothing else (01 §1.6);
+- `models.json`, which you write: the models the host has, as a JSON array. Without it the host has none, and a capability is approved with no model.
+
+```json
+[
+  { "id": "small", "name": "Small", "type": "chat", "context_tokens": 8192,
+    "languages": ["en"], "tool_calls": false, "json_output": false,
+    "runs_on_this_computer": true }
+]
+```
+
+Only `id` and `type` are required. A property you leave out meets no constraint that needs it.
+
+### Test mode
+
+`oml-ref-host test-mode --grants <fixture> --port <port>` serves the conformance suite's [loopback test binding](../conformance/README.md#the-loopback-test-binding) and its `revoke` control. **It is for testing only**: any program on the computer can act as any app. It exists only in a build with the `test-binding` feature, and a release build with that feature does not compile. The mode shares nothing with a real run: no iroh endpoint, no state folder, no pairing, only the grants of the fixture, on `127.0.0.1` or `::1`.
+
+```sh
+cargo build -p oml-ref-host --features test-binding
+target/debug/oml-ref-host test-mode --grants ../conformance/fixtures/grants.json --port 8765 &
+(cd ../conformance && python -m pytest tests/host --host-url http://127.0.0.1:8765 --grants fixtures/grants.json)
+```
+
+CI runs exactly this ([the workflow](../.github/workflows/rust.yml)). The host claims only Core, so the suite skips its Chat checks.
+
+## Limits of the host
+
+The server in `oml-host` (`ServeLimits`): at most 32 connections and 4 from one app, 8 requests at once on a connection, 10 seconds for a handshake and 30 for a request from its first byte to the end of its answer. A request body is read up to the host's limit plus one byte, and no further. An app with no grant, no open offer to answer and no pending request is closed without an answer (02 §2.6); so is an app whose offer has expired. When a grant ends, the app gets `grant_revoked` and its connections close.
+
 ## Waiting
 
 The client never waits longer than its limits without progress. Its defaults (`oml_client::Timeouts`): 10 seconds to connect, 30 seconds for a response to start, 60 seconds idle. In a chat stream:
@@ -63,4 +119,4 @@ cargo test --workspace
 cargo deny check   # licences, advisories and sources (deny.toml)
 ```
 
-The transport and client tests run two iroh endpoints in one process on loopback. The other tests read the conformance suite's manifest fixtures and the pairing test vectors in [conformance/fixtures/](../conformance/fixtures/), so both implementations are checked against the same data.
+The transport, client and host tests run two iroh endpoints in one process on loopback, and one test runs the reference host program itself and pairs with it. The other tests read the conformance suite's manifest fixtures and the pairing test vectors in [conformance/fixtures/](../conformance/fixtures/), so both implementations are checked against the same data.

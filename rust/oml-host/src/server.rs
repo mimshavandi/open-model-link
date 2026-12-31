@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use bytes::Bytes;
 use http::{Request, Response, StatusCode, header};
@@ -18,6 +18,7 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 
 use crate::host::{Handled, Host, Peer, Reply, Saved};
+use crate::time::unix_now as now;
 
 /// What one server allows at once, and for how long.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,12 +72,6 @@ pub struct Server {
     shared: Arc<Shared>,
     endpoint: Endpoint,
     tasks: Vec<JoinHandle<()>>,
-}
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
 }
 
 impl Shared {

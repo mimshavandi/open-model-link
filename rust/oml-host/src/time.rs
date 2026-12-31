@@ -26,6 +26,17 @@ pub fn rfc3339(unix: u64) -> String {
     )
 }
 
+/// The current Unix time in seconds, for a program that serves a `Host`.
+///
+/// A clock set before 1970 can't be read as one. It then reads as a time far ahead, so that
+/// everything with an expiry has run out: offers, pending requests and grants that expire.
+/// Failing that way grants nothing; reading it as zero would keep them alive for ever.
+pub fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(u64::MAX / 2, |d| d.as_secs())
+}
+
 #[cfg(test)]
 mod tests {
     use super::rfc3339;

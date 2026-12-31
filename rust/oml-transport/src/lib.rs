@@ -103,6 +103,11 @@ pub fn generate_key() -> [u8; 32] {
     SecretKey::generate().to_bytes()
 }
 
+/// The endpoint id that belongs to a long-term key.
+pub fn id_of_key(secret_key: &[u8; 32]) -> EndpointId {
+    EndpointId::from_bytes(*SecretKey::from_bytes(secret_key).public().as_bytes())
+}
+
 /// The endpoint's own id.
 pub fn id_of(endpoint: &Endpoint) -> EndpointId {
     EndpointId::from_bytes(*endpoint.id().as_bytes())

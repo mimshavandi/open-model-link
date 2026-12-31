@@ -53,7 +53,7 @@ Machine-readable: [schemas/manifest.schema.json](schemas/manifest.schema.json) (
 The specification comes first. Code follows, in this order:
 
 1. **A Rust core crate** for the protocol, pairing and transport, with [UniFFI](https://github.com/mozilla/uniffi-rs) (MPL-2.0) bindings for a **Swift package**, **Kotlin/Android** and **Python**. TypeScript later. Started: [rust/](rust/README.md) has `oml-proto` (the protocol rules that need no network), `oml-transport`, `oml-client` (the app side) and an example command-line client.
-2. **A Rust host crate** that runtimes embed to become hosts.
+2. **A Rust host crate** that runtimes embed to become hosts. Started: `oml-host` has pairing, grants, revocation and the Core endpoints, and `oml-ref-host` is a reference host for the terminal that claims the Core profile.
 3. **An adapter** that puts Open Model Link in front of an existing runtime with an OpenAI-compatible server, such as [Ollama](https://github.com/ollama/ollama) (MIT) or [llama.cpp](https://github.com/ggml-org/llama.cpp)'s server (MIT).
 4. **A conformance test suite.** A first version is in [conformance/](conformance/README.md); it covers part of the Core and Chat profiles.
 
