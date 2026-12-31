@@ -14,21 +14,34 @@ use oml_proto::display::clean;
 use oml_proto::manifest::{self, V01_TYPES};
 use oml_proto::offer::Offer;
 use serde_json::{Value, json};
+use zeroize::Zeroizing;
 
 const USAGE: &str = "\
 Usage:
-  oml pair <offer> --manifest <file> [--state <folder>]
-      Pair with the host an offer names. <offer> is the oml:pair?... text the host shows.
+  oml pair --manifest <file> [--offer-file <file>] [--state <folder>]
+      Pair with the host an offer names. The offer is the oml:pair?... text the host shows.
+      It holds a one-time secret, so it is read from the file, or from standard input when
+      no file is given, and never from the command line.
   oml get <path> [--state <folder>]
       Send GET <path> to the paired host and print the answer, for example /oml/v0/grant.
 
 The state folder (default: .oml) holds this app's key and the paired host.";
 
+/// Shown before the user confirms the host (spec 01 §1.2). This program can't scan a code, so
+/// every offer it gets came as text.
+const PASTED_WARNING: &str = "\
+Warning: this offer came as text, not from a code you scanned yourself. Text can be swapped
+on its way to you. Go on only if you copied it from the screen of the computer you want to
+pair with, and the name and id below are that computer's.";
+
+/// How often `oml pair` asks the host for its decision.
+const POLL_EVERY: Duration = Duration::from_secs(1);
+
 #[derive(Debug, PartialEq)]
 enum Command {
     Pair {
-        offer: String,
         manifest: PathBuf,
+        offer_file: Option<PathBuf>,
         state: PathBuf,
     },
     Get {
@@ -40,29 +53,39 @@ enum Command {
 fn parse_args(args: &[String]) -> Result<Command, String> {
     let mut positional = Vec::new();
     let mut manifest = None;
+    let mut offer_file = None;
     let mut state = PathBuf::from(".oml");
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
+        let mut value = |what: &str| {
+            rest.next()
+                .map(PathBuf::from)
+                .ok_or(format!("{arg} needs {what}"))
+        };
         match arg.as_str() {
-            "--manifest" => {
-                manifest = Some(PathBuf::from(rest.next().ok_or("--manifest needs a file")?))
-            }
-            "--state" => state = PathBuf::from(rest.next().ok_or("--state needs a folder")?),
+            "--manifest" => manifest = Some(value("a file")?),
+            "--offer-file" => offer_file = Some(value("a file")?),
+            "--state" => state = value("a folder")?,
             other if other.starts_with("--") => return Err(format!("unknown option {other}")),
             other => positional.push(other),
         }
     }
     match positional.as_slice() {
-        ["pair", offer] => Ok(Command::Pair {
-            offer: (*offer).to_owned(),
+        ["pair"] => Ok(Command::Pair {
             manifest: manifest.ok_or("pair needs --manifest <file>")?,
+            offer_file,
             state,
         }),
-        ["get", path] if manifest.is_none() => Ok(Command::Get {
+        ["pair", _] => Err(
+            "the offer is not given on the command line, where other programs \
+                            can read it: use --offer-file, or paste it when asked"
+                .into(),
+        ),
+        ["get", path] if manifest.is_none() && offer_file.is_none() => Ok(Command::Get {
             path: (*path).to_owned(),
             state,
         }),
-        _ => Err("expected: pair <offer>, or get <path>".into()),
+        _ => Err("expected: pair, or get <path>".into()),
     }
 }
 
@@ -72,88 +95,150 @@ fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// Reads the app key, or makes one on first use. On Unix the file is readable by its owner
-/// only.
-fn load_or_create_key(state: &Path) -> Result<[u8; 32], String> {
-    let path = state.join("key");
-    if path.exists() {
-        let text =
-            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let id: EndpointId = text
-            .trim()
-            .parse()
-            .map_err(|_| format!("{} is not a key file", path.display()))?;
-        return Ok(*id.as_bytes());
-    }
-    std::fs::create_dir_all(state).map_err(|e| format!("{}: {e}", state.display()))?;
-    let key = oml_client::generate_key();
+fn at(path: &Path, e: impl std::fmt::Display) -> String {
+    format!("{}: {e}", path.display())
+}
+
+/// Opens a new file that only its owner can read (on Unix). It never follows or replaces an
+/// existing file.
+fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options
-        .open(&path)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+    options.open(path)
+}
+
+/// Makes the state folder if it is missing, for its owner only (on Unix). An existing folder
+/// is left as it is.
+fn create_state_folder(state: &Path) -> Result<(), String> {
+    if state.is_dir() {
+        return Ok(());
+    }
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(state).map_err(|e| at(state, e))
+}
+
+/// Reads the app key, or makes one on first use. The copies this program holds are cleared
+/// from memory when dropped.
+fn load_or_create_key(state: &Path) -> Result<Zeroizing<[u8; 32]>, String> {
+    let path = state.join("key");
+    if path.exists() {
+        let text = Zeroizing::new(std::fs::read_to_string(&path).map_err(|e| at(&path, e))?);
+        let id: EndpointId = text
+            .trim()
+            .parse()
+            .map_err(|_| at(&path, "not a key file"))?;
+        return Ok(Zeroizing::new(*id.as_bytes()));
+    }
+    create_state_folder(state)?;
+    let key = Zeroizing::new(oml_client::generate_key());
     // The same 64 hex digits an id is written with; the type is reused for its hex only.
-    writeln!(file, "{}", EndpointId::from_bytes(key))
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let text = Zeroizing::new(EndpointId::from_bytes(*key).to_string());
+    let mut file = create_private(&path).map_err(|e| at(&path, e))?;
+    writeln!(file, "{}", *text).map_err(|e| at(&path, e))?;
     Ok(key)
 }
 
-async fn pair(offer: &str, manifest: &Path, state: &Path) -> Result<(), String> {
-    let offer = Offer::parse(offer).map_err(|e| format!("the offer can't be used: {e}"))?;
-    let text = std::fs::read(manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
+/// Writes a file so that a reader sees the old content or the new, never a part: a private
+/// temporary file beside it, then a rename.
+fn write_atomically(path: &Path, content: &str) -> Result<(), String> {
+    let temporary = path.with_extension("tmp");
+    match std::fs::remove_file(&temporary) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(at(&temporary, e)),
+        _ => {}
+    }
+    let mut file = create_private(&temporary).map_err(|e| at(&temporary, e))?;
+    file.write_all(content.as_bytes())
+        .and_then(|()| file.sync_all())
+        .map_err(|e| at(&temporary, e))?;
+    std::fs::rename(&temporary, path).map_err(|e| at(path, e))
+}
+
+/// Removes from every string and member name what could steer a terminal or hide text. The
+/// JSON came from the host.
+fn cleaned(value: &Value) -> Value {
+    match value {
+        Value::String(text) => Value::String(clean(text)),
+        Value::Array(items) => Value::Array(items.iter().map(cleaned).collect()),
+        Value::Object(members) => Value::Object(
+            members
+                .iter()
+                .map(|(k, v)| (clean(k), cleaned(v)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+fn read_line() -> Result<String, String> {
+    let mut line = String::new();
+    std::io::stdin()
+        .read_line(&mut line)
+        .map_err(|e| e.to_string())?;
+    Ok(line)
+}
+
+fn read_offer(offer_file: Option<&Path>) -> Result<Offer, String> {
+    let text = Zeroizing::new(match offer_file {
+        Some(path) => std::fs::read_to_string(path).map_err(|e| at(path, e))?,
+        None => {
+            println!("Paste the offer text from the host, then press Enter:");
+            read_line()?
+        }
+    });
+    Offer::parse(text.trim()).map_err(|e| format!("the offer can't be used: {e}"))
+}
+
+async fn pair(manifest: &Path, offer_file: Option<&Path>, state: &Path) -> Result<(), String> {
+    let text = std::fs::read(manifest).map_err(|e| at(manifest, e))?;
     let manifest = manifest::parse(&text, V01_TYPES)
         .map_err(|e| format!("the manifest is not valid: {e:?}"))?;
+    let offer = read_offer(offer_file)?;
 
-    // §1.2: the user confirms the host by name before anything is sent.
+    // §1.2: warn about an offer that came as text, and have the user confirm the host by
+    // name before anything is sent.
     let name = offer.name.as_deref().map(clean).unwrap_or_default();
-    println!(
-        "Host: {}",
-        if name.is_empty() { "(no name)" } else { &name }
-    );
-    println!("Id:   {}", offer.host_id);
+    let name = if name.is_empty() { "(no name)" } else { &name };
+    println!("\n{PASTED_WARNING}\n");
+    println!("Host name (not verified): {name}");
+    println!("Host id:                  {}", offer.host_id);
     print!("Pair with this host? [y/N] ");
     std::io::stdout().flush().ok();
-    let mut answer = String::new();
-    std::io::stdin()
-        .read_line(&mut answer)
-        .map_err(|e| e.to_string())?;
-    if !matches!(answer.trim(), "y" | "Y" | "yes") {
+    if !matches!(read_line()?.trim(), "y" | "Y" | "yes") {
         return Err("not paired".into());
     }
 
-    let client = Client::new(&load_or_create_key(state)?)
-        .await
-        .map_err(|e| e.to_string())?;
+    let key = load_or_create_key(state)?;
+    let client = Client::new(&key).await.map_err(|e| e.to_string())?;
     let connection = client
         .connect_to_offer(&offer, now())
         .await
         .map_err(|e| e.to_string())?;
     let pending = connection
-        .pair(&offer, &manifest)
+        .pair(&offer, &manifest, now())
         .await
         .map_err(|e| e.to_string())?;
     println!("\nCheck phrase: {}", pending.phrase);
     println!("Approve on the host only if it shows the same phrase. Waiting…");
-    let grant = loop {
-        match connection
-            .pairing_state(&pending.pending_id)
-            .await
-            .map_err(|e| e.to_string())?
-        {
-            PairingState::Pending => tokio::time::sleep(Duration::from_secs(1)).await,
-            PairingState::Approved(grant) => break grant,
-            PairingState::Refused => return Err("the host refused the pairing".into()),
-            PairingState::Expired => return Err("the pairing request expired".into()),
+    // The wait ends by itself five minutes after the offer's expiry (§1.3 step 7).
+    let outcome = connection.wait_for_pairing(&pending, POLL_EVERY).await;
+    client.close().await;
+    let grant = match outcome.map_err(|e| e.to_string())? {
+        PairingState::Approved(grant) => grant,
+        PairingState::Refused => return Err("the host refused the pairing".into()),
+        PairingState::Expired | PairingState::Pending => {
+            return Err("the pairing request expired before the host decided".into());
         }
     };
-    client.close().await;
 
     let host =
         json!({ "host_id": offer.host_id.to_string(), "addrs": offer.addrs, "grant": grant });
     let path = state.join("host.json");
-    std::fs::write(&path, format!("{host:#}\n")).map_err(|e| format!("{}: {e}", path.display()))?;
+    write_atomically(&path, &format!("{host:#}\n"))?;
     println!("Paired. Saved to {}.", path.display());
     Ok(())
 }
@@ -162,9 +247,8 @@ async fn get(path: &str, state: &Path) -> Result<(), String> {
     let host_file = state.join("host.json");
     let text = std::fs::read_to_string(&host_file)
         .map_err(|_| "not paired yet: run `oml pair` first".to_owned())?;
-    let host: Value =
-        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", host_file.display()))?;
-    let broken = || format!("{} is not a saved host", host_file.display());
+    let host: Value = serde_json::from_str(&text).map_err(|e| at(&host_file, e))?;
+    let broken = || at(&host_file, "not a saved host");
     let host_id: EndpointId = host["host_id"]
         .as_str()
         .and_then(|s| s.parse().ok())
@@ -172,9 +256,8 @@ async fn get(path: &str, state: &Path) -> Result<(), String> {
     let addrs: Vec<std::net::SocketAddr> =
         serde_json::from_value(host["addrs"].clone()).map_err(|_| broken())?;
 
-    let client = Client::new(&load_or_create_key(state)?)
-        .await
-        .map_err(|e| e.to_string())?;
+    let key = load_or_create_key(state)?;
+    let client = Client::new(&key).await.map_err(|e| e.to_string())?;
     let connection = client
         .connect(&host_id, &addrs)
         .await
@@ -184,13 +267,13 @@ async fn get(path: &str, state: &Path) -> Result<(), String> {
         .await
         .map_err(|e| {
             if needs_pairing_again(&e) {
-                format!("{e}. This app is no longer paired; pair again.")
+                format!("{e}. This app may no longer be paired; pair again.")
             } else {
                 e.to_string()
             }
         })?;
     client.close().await;
-    println!("{:#}", reply.json);
+    println!("{:#}", cleaned(&reply.json));
     let t = reply.timings;
     eprintln!(
         "connect {:?}, first byte {:?}, total {:?}",
@@ -221,10 +304,10 @@ fn main() -> ExitCode {
     let result = runtime.block_on(async {
         match &command {
             Command::Pair {
-                offer,
                 manifest,
+                offer_file,
                 state,
-            } => pair(offer, manifest, state).await,
+            } => pair(manifest, offer_file.as_deref(), state).await,
             Command::Get { path, state } => get(path, state).await,
         }
     });
@@ -246,13 +329,33 @@ mod tests {
         words.iter().map(|w| (*w).to_owned()).collect()
     }
 
+    fn scratch(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("oml-cli-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        folder
+    }
+
+    #[cfg(unix)]
+    fn mode(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
     #[test]
     fn the_two_commands_parse() {
         assert_eq!(
-            parse_args(&args(&["pair", "oml:pair?x", "--manifest", "m.json"])),
+            parse_args(&args(&["pair", "--manifest", "m.json"])),
             Ok(Command::Pair {
-                offer: "oml:pair?x".into(),
                 manifest: "m.json".into(),
+                offer_file: None,
+                state: ".oml".into()
+            })
+        );
+        assert_eq!(
+            parse_args(&args(&["pair", "--offer-file", "o", "--manifest", "m"])),
+            Ok(Command::Pair {
+                manifest: "m".into(),
+                offer_file: Some("o".into()),
                 state: ".oml".into()
             })
         );
@@ -268,11 +371,11 @@ mod tests {
     #[test]
     fn anything_else_is_refused() {
         for bad in [
-            &["pair", "oml:pair?x"][..],
-            &["pair", "--manifest", "m.json"],
+            &["pair"][..],
             &["get"],
             &["get", "/a", "/b"],
             &["get", "/a", "--manifest", "m.json"],
+            &["get", "/a", "--offer-file", "o"],
             &["get", "/a", "--verbose"],
             &["chat", "hi"],
             &["get", "/a", "--state"],
@@ -280,28 +383,59 @@ mod tests {
         ] {
             assert!(parse_args(&args(bad)).is_err(), "{bad:?}");
         }
+        // The offer holds a secret: on the command line it is refused, with the reason.
+        let on_the_command_line = parse_args(&args(&["pair", "oml:pair?x", "--manifest", "m"]));
+        assert!(on_the_command_line.unwrap_err().contains("--offer-file"));
     }
 
     #[test]
-    fn the_key_is_made_once_and_read_back() {
-        let state = std::env::temp_dir().join(format!("oml-cli-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&state);
+    fn the_key_is_made_once_private_and_read_back() {
+        let state = scratch("key").join("nested");
         let first = load_or_create_key(&state).unwrap();
         assert_eq!(load_or_create_key(&state).unwrap(), first);
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                std::fs::metadata(state.join("key"))
-                    .unwrap()
-                    .permissions()
-                    .mode()
-                    & 0o777,
-                0o600
-            );
-        }
+        assert_eq!((mode(&state), mode(&state.join("key"))), (0o700, 0o600));
         std::fs::write(state.join("key"), "not a key").unwrap();
         assert!(load_or_create_key(&state).is_err());
+        std::fs::remove_dir_all(state.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_file_is_replaced_whole_and_stays_private() {
+        let state = scratch("atomic");
+        create_state_folder(&state).unwrap();
+        let path = state.join("host.json");
+        write_atomically(&path, "one").unwrap();
+        // A temporary file left by a run that was stopped doesn't get in the way.
+        std::fs::write(state.join("host.tmp"), "left over").unwrap();
+        write_atomically(&path, "two").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "two");
+        assert!(!state.join("host.tmp").exists());
+        #[cfg(unix)]
+        assert_eq!(mode(&path), 0o600);
+        std::fs::remove_dir_all(&state).unwrap();
+    }
+
+    #[test]
+    fn what_the_host_sent_is_cleaned_before_it_is_printed() {
+        let sent = json!({"na\u{1b}me": "a\u{1b}[2Jb", "list": ["\u{202e}x", 1, null], "n": 2});
+        assert_eq!(
+            cleaned(&sent),
+            json!({"name": "a[2Jb", "list": ["x", 1, null], "n": 2})
+        );
+    }
+
+    #[test]
+    fn an_offer_is_read_from_a_file() {
+        let state = scratch("offer");
+        create_state_folder(&state).unwrap();
+        let file = state.join("offer.txt");
+        let id = "ab".repeat(32);
+        let text = format!("oml:pair?v=0.1&h={id}&s=AAECAwQFBgcICQoLDA0ODw&e=4102444800\n");
+        std::fs::write(&file, text).unwrap();
+        assert_eq!(read_offer(Some(&file)).unwrap().host_id.to_string(), id);
+        std::fs::write(&file, "not an offer").unwrap();
+        assert!(read_offer(Some(&file)).is_err());
         std::fs::remove_dir_all(&state).unwrap();
     }
 }

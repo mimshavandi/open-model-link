@@ -13,10 +13,10 @@ use bytes::Bytes;
 use http::{Method, Request, StatusCode, header};
 use oml_proto::EndpointId;
 use oml_proto::error::{ApiError, ErrorType};
-use oml_proto::manifest::Manifest;
+use oml_proto::manifest::{MAX_PAIR_BODY_BYTES, Manifest};
 use oml_proto::offer::Offer;
 use oml_proto::pairing::{CheckPhrase, parse_nonce, proof};
-use oml_transport::{Endpoint, ExchangeError, ResponseBody, Role, TransportError};
+use oml_transport::{Endpoint, ExchangeError, ResponseBody, Role, TransportError, Waits};
 use serde_json::Value;
 
 pub mod sse;
@@ -47,6 +47,15 @@ pub enum ClientError {
     /// A streamed answer ended before `data: [DONE]`.
     #[error("the answer was cut off")]
     CutOff,
+    /// The host sent nothing for this long: no response head, or no next piece of a body.
+    #[error("the host sent nothing for {0:?}")]
+    TimedOut(Duration),
+    /// The host answered with this status and no error body this draft defines.
+    #[error("the host answered {0} without an error this client knows")]
+    UnexpectedStatus(StatusCode),
+    /// The manifest and its proof are larger than a host reads (64 KiB, 01 §1.3).
+    #[error("the pairing request is larger than 64 KiB")]
+    PairingRequestTooLarge,
     /// The host's answer doesn't follow the specification.
     #[error("the host's answer doesn't follow the specification: {0}")]
     Protocol(String),
@@ -56,6 +65,7 @@ impl From<ExchangeError> for ClientError {
     fn from(e: ExchangeError) -> Self {
         match e {
             ExchangeError::Closed(_) => Self::ClosedByHost,
+            ExchangeError::TimedOut(wait) => Self::TimedOut(wait),
             other => Self::Protocol(other.to_string()),
         }
     }
@@ -78,16 +88,51 @@ pub struct Timings {
     pub queue_estimate: Option<Duration>,
 }
 
+/// How long the client waits for the host. Change them for a slow link or a test.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Timeouts {
+    /// For the connection's handshake.
+    pub connect: Duration,
+    /// For a response's status line and headers. A chat's `max_wait` is added to it.
+    pub response: Duration,
+    /// For each next piece of a response body.
+    pub idle: Duration,
+}
+
+impl Default for Timeouts {
+    /// 10 seconds to connect, 30 for a response to start, 60 between pieces of a body.
+    fn default() -> Self {
+        Self {
+            connect: Duration::from_secs(10),
+            response: Duration::from_secs(30),
+            idle: Duration::from_secs(60),
+        }
+    }
+}
+
+/// A pending request expires this long after its offer (01 §1.3 step 7).
+const PENDING_AFTER_OFFER_SECS: u64 = 5 * 60;
+
 /// One app install's endpoint.
 pub struct Client {
     endpoint: Endpoint,
+    timeouts: Timeouts,
 }
 
 impl Client {
-    /// Starts the endpoint for the app key `secret_key` (32 bytes, Ed25519).
+    /// Starts the endpoint for the app key `secret_key` (32 bytes, Ed25519), with the default
+    /// [`Timeouts`].
     pub async fn new(secret_key: &[u8; 32]) -> Result<Self, ClientError> {
+        Self::with_timeouts(secret_key, Timeouts::default()).await
+    }
+
+    pub async fn with_timeouts(
+        secret_key: &[u8; 32],
+        timeouts: Timeouts,
+    ) -> Result<Self, ClientError> {
         Ok(Self {
             endpoint: oml_transport::bind(Role::App, secret_key, &[]).await?,
+            timeouts,
         })
     }
 
@@ -103,9 +148,11 @@ impl Client {
         addrs: &[SocketAddr],
     ) -> Result<HostConnection, ClientError> {
         let started = Instant::now();
-        let connection = oml_transport::connect(&self.endpoint, host, addrs).await?;
+        let connection =
+            oml_transport::connect(&self.endpoint, host, addrs, self.timeouts.connect).await?;
         Ok(HostConnection {
             connection,
+            timeouts: self.timeouts,
             app_id: self.id(),
             host_id: *host,
             connect: started.elapsed(),
@@ -140,10 +187,11 @@ pub struct HostConnection {
     app_id: EndpointId,
     host_id: EndpointId,
     connect: Duration,
+    timeouts: Timeouts,
 }
 
 /// A pairing request the host accepted (§1.3 step 4): show [`Pending::phrase`] until the
-/// exchange ends, and poll [`HostConnection::pairing_state`].
+/// exchange ends, and wait with [`HostConnection::wait_for_pairing`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pending {
     pub pending_id: String,
@@ -151,6 +199,9 @@ pub struct Pending {
     pub phrase: CheckPhrase,
     /// When the request expires, RFC 3339, as the host wrote it.
     pub expires_at: String,
+    /// When this client stops waiting: five minutes after the offer's expiry, by the app's own
+    /// clock (§1.3 step 7). A host can't make an app wait longer than that.
+    pub gives_up_at: Instant,
 }
 
 /// The state of a pairing request (§1.3 step 7).
@@ -185,18 +236,22 @@ impl HostConnection {
         path: &str,
         body: Option<&Value>,
     ) -> Result<Reply, ClientError> {
-        let (response, started, first_byte) = self.send(method, path, body, &[]).await?;
+        let (response, started, first_byte) = self
+            .send(method, path, body, &[], self.timeouts.response)
+            .await?;
         let status = response.status();
-        let bytes = response.into_body().collect(MAX_JSON_BYTES).await?;
+        let bytes = read_body(response.into_body()).await?;
+        if !status.is_success() {
+            // Whatever the body is, the status is not lost.
+            let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            return Err(api_error(status, &json));
+        }
         let json = if bytes.is_empty() {
             Value::Null
         } else {
             serde_json::from_slice(&bytes)
                 .map_err(|e| ClientError::Protocol(format!("not JSON: {e}")))?
         };
-        if !status.is_success() {
-            return Err(api_error(status, &json));
-        }
         let timings = Timings {
             connect: self.connect,
             first_byte,
@@ -216,6 +271,7 @@ impl HostConnection {
         path: &str,
         body: Option<&Value>,
         headers: &[(&'static str, String)],
+        head: Duration,
     ) -> Result<(http::Response<ResponseBody>, Instant, Duration), ClientError> {
         let mut request = Request::builder().method(method).uri(path);
         for (name, value) in headers {
@@ -232,12 +288,22 @@ impl HostConnection {
             .body(bytes)
             .map_err(|e| ClientError::Protocol(e.to_string()))?;
         let started = Instant::now();
-        let response = oml_transport::exchange(&self.connection, request).await?;
+        let waits = Waits {
+            head,
+            idle: self.timeouts.idle,
+        };
+        let response = oml_transport::exchange(&self.connection, request, waits).await?;
         Ok((response, started, started.elapsed()))
     }
 
     /// Sends the pairing request (§1.3 steps 2 to 5) and returns the check phrase to show.
-    pub async fn pair(&self, offer: &Offer, manifest: &Manifest) -> Result<Pending, ClientError> {
+    /// `now` is the current Unix time in seconds.
+    pub async fn pair(
+        &self,
+        offer: &Offer,
+        manifest: &Manifest,
+        now: u64,
+    ) -> Result<Pending, ClientError> {
         let proof = proof(
             &offer.secret,
             &self.host_id,
@@ -245,6 +311,11 @@ impl HostConnection {
             manifest.digest(),
         );
         let body = serde_json::json!({ "manifest": manifest.value(), "proof": proof });
+        if serde_json::to_vec(&body).map_or(0, |b| b.len()) > MAX_PAIR_BODY_BYTES {
+            return Err(ClientError::PairingRequestTooLarge);
+        }
+        let left = (offer.expires_at + PENDING_AFTER_OFFER_SECS).saturating_sub(now);
+        let gives_up_at = Instant::now() + Duration::from_secs(left);
         let reply = self.call(Method::POST, "/oml/v0/pair", Some(&body)).await?;
         let field = |name: &str| {
             reply.json[name]
@@ -257,7 +328,31 @@ impl HostConnection {
             pending_id: field("pending_id")?.to_owned(),
             phrase: CheckPhrase::new(&self.host_id, &self.app_id, &nonce),
             expires_at: field("expires_at")?.to_owned(),
+            gives_up_at,
         })
+    }
+
+    /// Asks for the state every `poll_every` until the host decides, and gives up at
+    /// [`Pending::gives_up_at`] with [`PairingState::Expired`]. It never returns
+    /// [`PairingState::Pending`].
+    pub async fn wait_for_pairing(
+        &self,
+        pending: &Pending,
+        poll_every: Duration,
+    ) -> Result<PairingState, ClientError> {
+        loop {
+            let state = self.pairing_state(&pending.pending_id).await?;
+            if state != PairingState::Pending {
+                return Ok(state);
+            }
+            let left = pending
+                .gives_up_at
+                .saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(PairingState::Expired);
+            }
+            tokio::time::sleep(poll_every.min(left)).await;
+        }
     }
 
     /// Asks for the state of a pairing request (§1.3 step 7).
@@ -291,6 +386,11 @@ impl HostConnection {
     /// Starts a streamed chat completion (04 §4.5). `body` is the request without `stream`;
     /// this sets `"stream": true`. `max_wait` becomes `OML-Max-Wait`. Queue events are always
     /// asked for.
+    ///
+    /// Waiting in the host's queue is not silence: `max_wait` is added to the wait for the
+    /// response head, and to the wait for each piece until the first chunk of the answer.
+    /// Without `max_wait`, a request that stays queued for longer than the idle time with no
+    /// queue event ends as [`ClientError::TimedOut`].
     pub async fn chat_stream(
         &self,
         body: &Value,
@@ -309,18 +409,28 @@ impl HostConnection {
         if let Some(wait) = max_wait {
             headers.push(("OML-Max-Wait", wait.as_millis().to_string()));
         }
+        let queued = max_wait.unwrap_or_default();
+        let head = self.timeouts.response + queued;
         let (response, started, first_byte) = self
-            .send(Method::POST, "/v1/chat/completions", Some(&body), &headers)
+            .send(
+                Method::POST,
+                "/v1/chat/completions",
+                Some(&body),
+                &headers,
+                head,
+            )
             .await?;
         let status = response.status();
         if !status.is_success() {
-            let bytes = response.into_body().collect(MAX_JSON_BYTES).await?;
+            let bytes = read_body(response.into_body()).await?;
             let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
             return Err(api_error(status, &json));
         }
         Ok(ChatStream {
             body: response.into_body(),
             parser: sse::Parser::default(),
+            wait: self.timeouts.idle + queued,
+            idle: self.timeouts.idle,
             ready: std::collections::VecDeque::new(),
             done: false,
             started,
@@ -332,6 +442,14 @@ impl HostConnection {
             },
         })
     }
+}
+
+/// Reads a JSON answer's body. A body that stops before its end was cut off.
+async fn read_body(body: ResponseBody) -> Result<Bytes, ClientError> {
+    body.collect(MAX_JSON_BYTES).await.map_err(|e| match e {
+        ExchangeError::Closed(_) => ClientError::CutOff,
+        other => other.into(),
+    })
 }
 
 fn pair_path(pending_id: &str) -> Result<String, ClientError> {
@@ -352,7 +470,7 @@ fn api_error(status: StatusCode, json: &Value) -> ClientError {
     match ApiError::from_json(json) {
         Some(error) if error.kind.status() == status.as_u16() => ClientError::Api(error),
         Some(error) => ClientError::Protocol(format!("{:?} with status {status}", error.kind)),
-        None => ClientError::Protocol(format!("status {status} without an error body")),
+        None => ClientError::UnexpectedStatus(status),
     }
 }
 
@@ -370,6 +488,9 @@ pub enum ChatEvent {
 pub struct ChatStream {
     body: ResponseBody,
     parser: sse::Parser,
+    /// The wait for the next piece: longer until the first chunk of the answer.
+    wait: Duration,
+    idle: Duration,
     ready: std::collections::VecDeque<ChatEvent>,
     done: bool,
     started: Instant,
@@ -388,10 +509,13 @@ impl ChatStream {
             if self.done {
                 return Ok(None);
             }
-            let Some(piece) = self.body.chunk().await else {
+            let Some(piece) = self.body.chunk_within(self.wait).await else {
                 return Err(ClientError::CutOff);
             };
-            let piece = piece.map_err(|_| ClientError::CutOff)?;
+            let piece = piece.map_err(|e| match e {
+                ExchangeError::TimedOut(wait) => ClientError::TimedOut(wait),
+                _ => ClientError::CutOff,
+            })?;
             let events = self
                 .parser
                 .push(&piece)
@@ -410,6 +534,7 @@ impl ChatStream {
                         if let Some(error) = ApiError::from_json(&json) {
                             return Err(ClientError::Api(error));
                         }
+                        self.wait = self.idle;
                         self.ready.push_back(ChatEvent::Chunk(json));
                     }
                     sse::Event::Comment(comment) => {

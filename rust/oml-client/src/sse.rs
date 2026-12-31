@@ -22,6 +22,9 @@ pub struct LineTooLong;
 #[derive(Debug, Default)]
 pub struct Parser {
     buffer: Vec<u8>,
+    /// How much of `buffer` is already known to hold no line break, so that a line arriving
+    /// in many small pieces is searched once, not once per piece.
+    searched: usize,
     data: Option<String>,
 }
 
@@ -30,16 +33,20 @@ impl Parser {
         self.buffer.extend_from_slice(bytes);
         let mut events = Vec::new();
         let mut start = 0;
-        while let Some(end) = self.buffer[start..].iter().position(|&b| b == b'\n') {
+        let mut from = self.searched;
+        while let Some(found) = self.buffer[from..].iter().position(|&b| b == b'\n') {
+            let end = from + found - start;
             let mut line = &self.buffer[start..start + end];
             if line.last() == Some(&b'\r') {
                 line = &line[..line.len() - 1];
             }
             let line = String::from_utf8_lossy(line).into_owned();
             start += end + 1;
+            from = start;
             self.line(&line, &mut events);
         }
         self.buffer.drain(..start);
+        self.searched = self.buffer.len();
         let event = self.data.as_ref().map_or(0, String::len);
         if self.buffer.len() > MAX_LINE_BYTES || event > MAX_LINE_BYTES {
             return Err(LineTooLong);

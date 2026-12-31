@@ -2232,6 +2232,7 @@ dependencies = [
  "oml-proto",
  "serde_json",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]

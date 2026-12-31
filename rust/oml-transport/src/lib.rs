@@ -9,6 +9,7 @@
 //! - [`exchange`] is the app's side of one request (§2.6); [`serve`] is the host's side.
 
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use iroh::endpoint::{NetReportConfig, PortmapperConfig, RecvStream, SendStream, VarInt, presets};
 use iroh::{EndpointAddr, PublicKey, RelayMode, SecretKey};
@@ -16,16 +17,14 @@ use oml_proto::EndpointId;
 
 mod http1;
 
-pub use http1::{Body, BodySender, ExchangeError, RequestBody, ResponseBody, exchange, serve};
+pub use http1::{
+    Body, BodySender, ExchangeError, RequestBody, ResponseBody, Waits, exchange, serve,
+};
 pub use iroh::Endpoint;
 pub use iroh::endpoint::Connection;
 
 /// The ALPN identifier of this draft (§2.1).
 pub const ALPN: &[u8] = b"oml/0.1";
-
-/// The QUIC error code this crate resets a stream with to cancel its request (§2.6). The spec
-/// gives the code no meaning; closing the stream is what cancels.
-pub const CANCEL_CODE: u32 = 0;
 
 /// Which side an endpoint is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +39,8 @@ pub enum Role {
 pub enum TransportError {
     #[error("the endpoint could not start: {0}")]
     Bind(String),
+    #[error("a host endpoint needs the local addresses to listen on")]
+    NoBindAddress,
     #[error("the address {0} can't be used: {1}")]
     BindAddr(SocketAddr, String),
     #[error("{0} is not an Ed25519 public key")]
@@ -48,21 +49,28 @@ pub enum TransportError {
     NoAddress,
     #[error("the host could not be reached: {0}")]
     Connect(String),
+    #[error("the host did not answer within {0:?}")]
+    ConnectTimedOut(Duration),
     #[error("the other side is not the expected endpoint")]
     WrongPeer,
 }
 
 /// Starts an endpoint with the given long-term key.
 ///
-/// `bind_addrs` are the local addresses to listen on; empty means every interface, on a port
-/// the system picks. A host should pass the local-network addresses it wants to serve.
+/// `bind_addrs` are the local addresses to use. A host must name them, so that it never
+/// listens on an interface nobody chose ([`TransportError::NoBindAddress`]). For an app, empty
+/// means any interface, on a port the system picks; an app accepts no connection.
 pub async fn bind(
     role: Role,
     secret_key: &[u8; 32],
     bind_addrs: &[SocketAddr],
 ) -> Result<Endpoint, TransportError> {
-    // The minimal preset sets only the TLS provider: no address lookup service, no relays. The calls below repeat
-    // that on purpose, so that a change of iroh's defaults can't turn an outside service on.
+    if role == Role::Host && bind_addrs.is_empty() {
+        return Err(TransportError::NoBindAddress);
+    }
+    // The minimal preset sets only the TLS provider: no address lookup service, no relays.
+    // The calls below repeat that on purpose, so that a change of iroh's defaults can't turn
+    // an outside service on.
     let mut builder = iroh::endpoint::Builder::new(presets::Minimal)
         .secret_key(SecretKey::from_bytes(secret_key))
         .relay_mode(RelayMode::Disabled)
@@ -103,12 +111,13 @@ pub fn remote_id(connection: &Connection) -> EndpointId {
     EndpointId::from_bytes(*connection.remote_id().as_bytes())
 }
 
-/// Dials `host` at direct addresses and waits for the handshake, which proves the other side
-/// holds the key for `host` (§1.3 step 1).
+/// Dials `host` at direct addresses and waits up to `timeout` for the handshake, which proves
+/// the other side holds the key for `host` (§1.3 step 1).
 pub async fn connect(
     endpoint: &Endpoint,
     host: &EndpointId,
     addrs: &[SocketAddr],
+    timeout: Duration,
 ) -> Result<Connection, TransportError> {
     if addrs.is_empty() {
         return Err(TransportError::NoAddress);
@@ -118,9 +127,9 @@ pub async fn connect(
     for ip in addrs {
         addr = addr.with_ip_addr(*ip);
     }
-    let connection = endpoint
-        .connect(addr, ALPN)
+    let connection = tokio::time::timeout(timeout, endpoint.connect(addr, ALPN))
         .await
+        .map_err(|_| TransportError::ConnectTimedOut(timeout))?
         .map_err(|e| TransportError::Connect(e.to_string()))?;
     if remote_id(&connection) != *host {
         connection.close(VarInt::from_u32(0), b"");

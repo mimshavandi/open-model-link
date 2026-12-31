@@ -9,10 +9,17 @@ use http::{Request, Response, StatusCode};
 use http_body_util::BodyExt;
 use oml_proto::EndpointId;
 use oml_transport::{
-    Body, Endpoint, Role, TransportError, bind, connect, exchange, id_of, remote_id, serve,
+    Body, Endpoint, ExchangeError, Role, TransportError, Waits, bind, connect, exchange, id_of,
+    remote_id, serve,
 };
 use tokio::sync::mpsc;
 
+/// Waits for the tests that expect an answer.
+const T: Duration = Duration::from_secs(3);
+const W: Waits = Waits {
+    head: Duration::from_secs(5),
+    idle: Duration::from_secs(5),
+};
 const HOST_KEY: [u8; 32] = [7; 32];
 const APP_KEY: [u8; 32] = [9; 32];
 
@@ -36,7 +43,10 @@ async fn start_host(gone: mpsc::Sender<&'static str>) -> (Endpoint, Vec<SocketAd
                 let app = remote_id(&connection);
                 while let Ok((send, recv)) = connection.accept_bi().await {
                     let gone = gone.clone();
-                    tokio::spawn(serve(recv, send, move |request| handle(request, app, gone)));
+                    let closing = connection.clone();
+                    tokio::spawn(serve(recv, send, move |request| {
+                        handle(request, app, gone, closing)
+                    }));
                 }
             });
         }
@@ -48,6 +58,7 @@ async fn handle(
     request: Request<oml_transport::RequestBody>,
     app: EndpointId,
     gone: mpsc::Sender<&'static str>,
+    connection: oml_transport::Connection,
 ) -> Response<Body> {
     let host_header = request.headers()[http::header::HOST]
         .to_str()
@@ -74,6 +85,26 @@ async fn handle(
             });
             Response::new(body)
         }
+        // Never answers.
+        "/silent" => {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            Response::new(Body::empty())
+        }
+        // Sends one piece, then nothing, and keeps the stream open.
+        "/stall" => {
+            let (tx, body) = Body::channel();
+            tokio::spawn(async move {
+                tx.send("data: 0\n\n").await;
+                tokio::time::sleep(Duration::from_secs(30)).await;
+            });
+            Response::new(body)
+        }
+        // Closes the connection in the middle of the exchange.
+        "/hangup" => {
+            connection.close(0u32.into(), b"");
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            Response::new(Body::empty())
+        }
         _ => {
             let mut missing = Response::new(Body::empty());
             *missing.status_mut() = StatusCode::NOT_FOUND;
@@ -91,20 +122,20 @@ async fn a_request_gets_its_answer_and_each_side_sees_the_others_id() {
     let (gone, _rx) = mpsc::channel(1);
     let (host, addrs) = start_host(gone).await;
     let app = bind(Role::App, &APP_KEY, &loopback()).await.unwrap();
-    let connection = connect(&app, &id_of(&host), &addrs).await.unwrap();
+    let connection = connect(&app, &id_of(&host), &addrs, T).await.unwrap();
     assert_eq!(remote_id(&connection), id_of(&host));
 
     let request = Request::post("/echo")
         .body(Bytes::from_static(b"hello"))
         .unwrap();
-    let response = exchange(&connection, request).await.unwrap();
+    let response = exchange(&connection, request, W).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let body = response.into_body().collect(1024).await.unwrap();
     // The host saw the app's id from the handshake, and `Host` was the host's own id.
     assert_eq!(body, format!("{} {} hello", id_of(&app), id_of(&host)));
 
     // Each request has its own stream; a second one works on the same connection.
-    let missing = exchange(&connection, get("/nothing")).await.unwrap();
+    let missing = exchange(&connection, get("/nothing"), W).await.unwrap();
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
     assert!(missing.into_body().collect(16).await.unwrap().is_empty());
 
@@ -117,9 +148,9 @@ async fn a_streamed_answer_arrives_in_pieces_and_dropping_it_cancels_the_request
     let (gone, mut gone_rx) = mpsc::channel(1);
     let (host, addrs) = start_host(gone).await;
     let app = bind(Role::App, &APP_KEY, &loopback()).await.unwrap();
-    let connection = connect(&app, &id_of(&host), &addrs).await.unwrap();
+    let connection = connect(&app, &id_of(&host), &addrs, T).await.unwrap();
 
-    let mut body = exchange(&connection, get("/stream"))
+    let mut body = exchange(&connection, get("/stream"), W)
         .await
         .unwrap()
         .into_body();
@@ -138,7 +169,7 @@ async fn a_streamed_answer_arrives_in_pieces_and_dropping_it_cancels_the_request
 
     // The connection is still usable after a cancelled request.
     assert_eq!(
-        exchange(&connection, get("/nothing"))
+        exchange(&connection, get("/nothing"), W)
             .await
             .unwrap()
             .status(),
@@ -155,7 +186,7 @@ async fn connecting_needs_an_address_and_the_expected_key() {
     let app = bind(Role::App, &APP_KEY, &loopback()).await.unwrap();
 
     assert!(matches!(
-        connect(&app, &id_of(&host), &[]).await,
+        connect(&app, &id_of(&host), &[], T).await,
         Err(TransportError::NoAddress)
     ));
 
@@ -164,11 +195,16 @@ async fn connecting_needs_an_address_and_the_expected_key() {
     let other = bind(Role::App, &[3; 32], &loopback()).await.unwrap();
     let attempt = tokio::time::timeout(
         Duration::from_secs(4),
-        connect(&app, &id_of(&other), &addrs),
+        connect(&app, &id_of(&other), &addrs, T),
     )
     .await;
     assert!(
-        matches!(attempt, Ok(Err(TransportError::Connect(_))) | Err(_)),
+        matches!(
+            attempt,
+            Ok(Err(
+                TransportError::Connect(_) | TransportError::ConnectTimedOut(_)
+            )) | Err(_)
+        ),
         "connected to the wrong key"
     );
 
@@ -176,15 +212,96 @@ async fn connecting_needs_an_address_and_the_expected_key() {
     let app_addrs = app.bound_sockets();
     let attempt = tokio::time::timeout(
         Duration::from_secs(4),
-        connect(&other, &id_of(&app), &app_addrs),
+        connect(&other, &id_of(&app), &app_addrs, T),
     )
     .await;
     assert!(
-        matches!(attempt, Ok(Err(TransportError::Connect(_))) | Err(_)),
+        matches!(
+            attempt,
+            Ok(Err(
+                TransportError::Connect(_) | TransportError::ConnectTimedOut(_)
+            )) | Err(_)
+        ),
         "an app accepted a connection"
     );
 
     other.close().await;
     app.close().await;
     host.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_side_that_goes_quiet_or_away_is_an_error_not_a_wait() {
+    let (gone, _rx) = mpsc::channel(1);
+    let (host, addrs) = start_host(gone).await;
+    let app = bind(Role::App, &APP_KEY, &loopback()).await.unwrap();
+    let connection = connect(&app, &id_of(&host), &addrs, T).await.unwrap();
+    let short = Waits {
+        head: Duration::from_millis(300),
+        idle: Duration::from_millis(300),
+    };
+
+    // No response head in time.
+    let silent = exchange(&connection, get("/silent"), short).await;
+    assert!(
+        matches!(silent, Err(ExchangeError::TimedOut(d)) if d == short.head),
+        "{:?}",
+        silent.err()
+    );
+
+    // A body that stops arriving. One piece can be given more time than the rest.
+    let mut body = exchange(&connection, get("/stall"), short)
+        .await
+        .unwrap()
+        .into_body();
+    assert_eq!(body.chunk().await.unwrap().unwrap(), "data: 0\n\n");
+    let longer = Duration::from_millis(600);
+    assert!(matches!(
+        body.chunk_within(longer).await,
+        Some(Err(ExchangeError::TimedOut(d))) if d == longer
+    ));
+    drop(body);
+
+    // The host closes the connection before it answers.
+    let hangup = exchange(&connection, get("/hangup"), W).await;
+    assert!(
+        matches!(hangup, Err(ExchangeError::Closed(_))),
+        "{:?}",
+        hangup.err()
+    );
+    // And a request on a connection that is already closed.
+    let after = exchange(&connection, get("/echo"), W).await;
+    assert!(
+        matches!(after, Err(ExchangeError::Closed(_))),
+        "{:?}",
+        after.err()
+    );
+
+    // Nothing listens at this address, for an id this endpoint has never met: the dial gives
+    // up after its own wait.
+    let nowhere: Vec<SocketAddr> = vec!["127.0.0.1:9".parse().unwrap()];
+    let wait = Duration::from_millis(400);
+    let absent = bind(Role::App, &[5; 32], &loopback()).await.unwrap();
+    let absent_id = id_of(&absent);
+    absent.close().await;
+    let dial = connect(&app, &absent_id, &nowhere, wait).await;
+    assert!(
+        matches!(
+            dial,
+            Err(TransportError::ConnectTimedOut(d)) if d == wait
+        ) || matches!(dial, Err(TransportError::Connect(_))),
+        "{:?}",
+        dial.err()
+    );
+
+    app.close().await;
+    host.close().await;
+}
+
+#[tokio::test]
+async fn a_host_must_name_its_addresses() {
+    assert!(matches!(
+        bind(Role::Host, &HOST_KEY, &[]).await,
+        Err(TransportError::NoBindAddress)
+    ));
 }

@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use http::{Method, Request, Response, StatusCode};
 use http_body_util::BodyExt;
-use oml_client::{ChatEvent, Client, ClientError, PairingState, needs_pairing_again};
+use oml_client::{
+    ChatEvent, Client, ClientError, PairingState, Pending, Timeouts, needs_pairing_again,
+};
 use oml_proto::EndpointId;
 use oml_proto::error::{ApiError, ErrorType};
 use oml_proto::manifest::{self, V01_TYPES};
@@ -17,6 +19,9 @@ use oml_proto::pairing::{CheckPhrase, verify_proof};
 use oml_transport::{Body, Endpoint, RequestBody, Role, bind, id_of, remote_id, serve};
 use serde_json::{Value, json};
 
+const NOW: u64 = 1_800_000_000;
+/// The offers in these tests expire then.
+const OFFER_EXPIRY: u64 = 4_102_444_800;
 const HOST_KEY: [u8; 32] = [21; 32];
 const APP_KEY: [u8; 32] = [22; 32];
 const SECRET_B64: &str = "AAECAwQFBgcICQoLDA0ODw";
@@ -49,6 +54,7 @@ async fn handle(
     request: Request<RequestBody>,
     app: EndpointId,
     script: Arc<Script>,
+    connection: oml_transport::Connection,
 ) -> Response<Body> {
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
@@ -105,11 +111,13 @@ async fn handle(
                 }
                 model => {
                     let cut = model == "cut";
+                    // "queued": waits in the queue for a while, and says nothing meanwhile.
+                    let queued = if model == "queued" { 700 } else { 40 };
                     let (tx, stream) = Body::channel();
                     tokio::spawn(async move {
                         tx.send(": oml-queue {\"position\":1,\"estimated_wait_ms\":40}\n\n")
                             .await;
-                        tokio::time::sleep(Duration::from_millis(40)).await;
+                        tokio::time::sleep(Duration::from_millis(queued)).await;
                         for word in ["Hel", "lo"] {
                             let chunk = json!({"object": "chat.completion.chunk", "choices": [{"delta": {"content": word}}]});
                             tx.send(format!("data: {chunk}\n\n")).await;
@@ -125,6 +133,20 @@ async fn handle(
                     response
                 }
             }
+        }
+        (Method::GET, "/oml/v0/pair/p-forever") => {
+            json_response(StatusCode::OK, json!({"state": "pending"}))
+        }
+        // An answer from something that is not an OML host, for example a proxy.
+        (Method::GET, "/oml/v0/teapot") => {
+            let mut response = Response::new(Body::full("<html>bad gateway</html>"));
+            *response.status_mut() = StatusCode::BAD_GATEWAY;
+            response
+        }
+        (Method::GET, "/oml/v0/hangup") => {
+            connection.close(0u32.into(), b"");
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            Response::new(Body::empty())
         }
         _ => error(ErrorType::UnknownEndpoint, "This host doesn't serve that."),
     }
@@ -161,8 +183,9 @@ async fn start_host() -> (Endpoint, Arc<Script>) {
                 let app = remote_id(&connection);
                 while let Ok((send, recv)) = connection.accept_bi().await {
                     let script = script.clone();
+                    let closing = connection.clone();
                     tokio::spawn(serve(recv, send, move |request| {
-                        handle(request, app, script)
+                        handle(request, app, script, closing)
                     }));
                 }
             });
@@ -181,7 +204,10 @@ async fn pairing_shows_the_hosts_phrase_and_ends_with_a_grant() {
         .connect_to_offer(&script.offer, 1_800_000_000)
         .await
         .unwrap();
-    let pending = connection.pair(&script.offer, &manifest).await.unwrap();
+    let pending = connection
+        .pair(&script.offer, &manifest, NOW)
+        .await
+        .unwrap();
     // The phrase is the one the host computes from the ids of the handshake and its nonce.
     assert_eq!(
         pending.phrase,
@@ -211,7 +237,7 @@ async fn pairing_shows_the_hosts_phrase_and_ends_with_a_grant() {
             .replace(SECRET_B64, "AQECAwQFBgcICQoLDA0ODw"),
     )
     .unwrap();
-    match connection.pair(&wrong, &manifest).await {
+    match connection.pair(&wrong, &manifest, NOW).await {
         Err(ClientError::Api(e)) => assert_eq!(e.kind, ErrorType::PairingFailed),
         other => panic!("{other:?}"),
     }
@@ -301,6 +327,139 @@ async fn a_chat_streams_with_queue_feedback_and_timings() {
         .unwrap_err();
     assert!(matches!(&missing, ClientError::Api(e) if e.kind == ErrorType::UnknownEndpoint));
     assert!(!needs_pairing_again(&missing));
+    client.close().await;
+    host.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn waiting_for_the_users_decision_ends_by_itself() {
+    let (host, script) = start_host().await;
+    let client = Client::new(&APP_KEY).await.unwrap();
+    let manifest = manifest::parse(MANIFEST.as_bytes(), V01_TYPES).unwrap();
+    let connection = client.connect_to_offer(&script.offer, NOW).await.unwrap();
+    let poll = Duration::from_millis(50);
+
+    // The host decides: the wait ends with its decision.
+    let pending = connection
+        .pair(&script.offer, &manifest, NOW)
+        .await
+        .unwrap();
+    let left = pending.gives_up_at - std::time::Instant::now();
+    let want = Duration::from_secs(OFFER_EXPIRY + 300 - NOW);
+    assert!(
+        left <= want && left > want - Duration::from_secs(5),
+        "{left:?}"
+    );
+    assert!(matches!(
+        connection.wait_for_pairing(&pending, poll).await,
+        Ok(PairingState::Approved(_))
+    ));
+
+    // The host never decides: the wait ends five minutes after the offer's expiry, here one
+    // second away, whatever the host goes on answering.
+    let late = connection
+        .pair(&script.offer, &manifest, OFFER_EXPIRY + 299)
+        .await
+        .unwrap();
+    let forever = Pending {
+        pending_id: "p-forever".into(),
+        ..late
+    };
+    let started = std::time::Instant::now();
+    assert_eq!(
+        connection.wait_for_pairing(&forever, poll).await.unwrap(),
+        PairingState::Expired
+    );
+    let took = started.elapsed();
+    assert!(
+        took >= Duration::from_millis(900) && took < Duration::from_secs(4),
+        "{took:?}"
+    );
+
+    client.close().await;
+    host.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pairing_request_a_host_would_not_read_is_not_sent() {
+    let (host, script) = start_host().await;
+    let client = Client::new(&APP_KEY).await.unwrap();
+    let connection = client.connect_to_offer(&script.offer, NOW).await.unwrap();
+    // A manifest just under 64 KiB: valid by itself, too large once the proof is added.
+    let mut declared: Value = serde_json::from_str(MANIFEST).unwrap();
+    let size = |v: &Value| serde_json::to_vec(v).unwrap().len();
+    let limit = 64 * 1024;
+    // A constraint no host knows may hold anything; pad with one.
+    let room = limit - size(&declared) - 40;
+    declared["capabilities"][0]["constraints"] = json!({"x-pad": "p".repeat(room)});
+    assert!(size(&declared) > limit - 40, "{}", size(&declared));
+    assert!(size(&declared) <= limit, "{}", size(&declared));
+    let manifest = manifest::parse(&serde_json::to_vec(&declared).unwrap(), V01_TYPES).unwrap();
+    assert!(matches!(
+        connection.pair(&script.offer, &manifest, NOW).await,
+        Err(ClientError::PairingRequestTooLarge)
+    ));
+    client.close().await;
+    host.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn silence_ends_a_call_but_waiting_in_the_queue_is_not_silence() {
+    let (host, script) = start_host().await;
+    let quick = Timeouts {
+        connect: Duration::from_secs(5),
+        response: Duration::from_secs(5),
+        idle: Duration::from_millis(300),
+    };
+    let client = Client::with_timeouts(&APP_KEY, quick).await.unwrap();
+    let connection = client
+        .connect(&script.host_id, &script.offer.addrs)
+        .await
+        .unwrap();
+    let ask = json!({"model": "queued", "messages": [{"role": "user", "content": "Hi"}]});
+    let read = |max_wait| {
+        let (connection, ask) = (&connection, &ask);
+        async move {
+            let mut stream = connection.chat_stream(ask, max_wait).await?;
+            let mut chunks = 0;
+            while let Some(event) = stream.next().await? {
+                chunks += usize::from(matches!(event, ChatEvent::Chunk(_)));
+            }
+            Ok::<_, ClientError>(chunks)
+        }
+    };
+
+    // The host holds the request for 700 ms and says nothing meanwhile.
+    let silent = read(None).await;
+    assert!(
+        matches!(silent, Err(ClientError::TimedOut(d)) if d == quick.idle),
+        "{silent:?}"
+    );
+    // The app said it accepts a wait of a second: the same silence is fine.
+    assert_eq!(read(Some(Duration::from_secs(1))).await.unwrap(), 2);
+
+    // An error status with a body that is no OML error keeps its status.
+    let teapot = connection
+        .call(Method::GET, "/oml/v0/teapot", None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            teapot,
+            ClientError::UnexpectedStatus(StatusCode::BAD_GATEWAY)
+        ),
+        "{teapot:?}"
+    );
+
+    // A host that closes the connection in the middle of an exchange: the app may no longer
+    // be paired.
+    let hangup = connection
+        .call(Method::GET, "/oml/v0/hangup", None)
+        .await
+        .unwrap_err();
+    assert!(matches!(hangup, ClientError::ClosedByHost), "{hangup:?}");
+    assert!(needs_pairing_again(&hangup));
+
     client.close().await;
     host.close().await;
 }

@@ -24,11 +24,24 @@ These crates work on the same network only (spec 02 §2.5 lets a host do so). An
 
 ```sh
 cd rust
-cargo run -p oml-cli -- pair 'oml:pair?v=0.1&h=…' --manifest my-app.json
+cargo run -p oml-cli -- pair --manifest my-app.json     # then paste the offer text
+cargo run -p oml-cli -- pair --manifest my-app.json --offer-file offer.txt
 cargo run -p oml-cli -- get /oml/v0/capabilities
 ```
 
-`oml pair` shows the host's name and id and asks before it sends anything, then shows the check phrase and waits for the host's decision. It keeps the app key and the paired host in a state folder (`.oml`, or `--state <folder>`). The key file is readable by its owner only on Unix; on Windows it has the folder's permissions. A real app keeps its key in the system's key store instead.
+`oml pair`:
+
+- reads the offer from standard input or a file, never from the command line: it holds a one-time secret, and other programs on the computer can read command lines;
+- warns that the offer came as text, shows the host's name (not verified) and id, and asks before it sends anything (spec 01 §1.2);
+- shows the check phrase and waits for the host's decision, at most until five minutes after the offer's expiry (01 §1.3).
+
+It keeps the app key and the paired host in a state folder (`.oml`, or `--state <folder>`), which it creates for its owner only, with owner-only files, on Unix; on Windows they have the parent folder's permissions. A real app keeps its key in the system's key store instead. What the host sends is printed with control and invisible characters removed.
+
+## Waiting
+
+The client never waits without end. Its defaults (`oml_client::Timeouts`): 10 seconds to connect, 30 seconds for a response to start, 60 seconds between pieces of a body. A chat's `max_wait` is added while the request may still be queued, because waiting in the host's queue is not silence. The host side's own time limits come with the host crate.
+
+The build is checked with Rust 1.91, the minimum, and tested with the pinned toolchain in [the workflow](../.github/workflows/rust.yml).
 
 ## Checks
 
