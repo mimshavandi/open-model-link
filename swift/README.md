@@ -47,6 +47,10 @@ Pairing and a streamed chat are shown in the example app's [`Session.swift`](Exa
 
 It uses the data protection Keychain. Every iOS app has it. A macOS app has it only with a Keychain access group in its entitlements; without one every call throws, and nothing is written to the login keychain instead.
 
+### Several hosts
+
+`PairedHosts` keeps a key for each host in the Keychain and their ids and addresses in a file that is excluded from backup, and pairs and chats by host id. A kept connection that turns out to be over is replaced by a new one, once; a cut-off answer comes back with what arrived. Its values are plain, so a bridge to another language can sit on it: the [React Native module](../react-native/README.md) does.
+
 ## The example app
 
 [`Example/OmlExample.xcodeproj`](Example/) is a small iPhone app: paste the offer a host shows, confirm the host's name (labelled as not verified), compare the check phrase, then chat with a streamed answer. "Forget host" drops the host and the key from the device, and says so if the key could not be removed. It saves the host's id and addresses in a file and the key in the Keychain. Run `./build.sh` before you open it.
@@ -69,7 +73,7 @@ python3 Example/run-in-simulator.py 'platform=iOS Simulator,name=iPhone 17 Pro'
 
 The first two check that the library links and runs under Swift: a key is made, a bad offer and a bad key are refused, a client starts and closes, and the key store refuses a key of the wrong length. They need no host.
 
-The third runs the example app's tests in the Simulator. Those test the key store against a real Keychain, which only a test inside an app can use, and then pair with a reference host on the Mac and stream a chat answer. The script plays the parts the test can't: a model server that streams a fixed answer, the reference host on `127.0.0.1` with a state folder that is deleted afterwards, and the person at the host, who types the check phrase only if the app shows the same one. CI builds the example app and its tests but does not run them in a simulator.
+The third runs the example app's tests in the Simulator. Those test the key store and `PairedHosts` against a real Keychain, which only a test inside an app can use, and pair with three reference hosts on the Mac: once through the plain interface and once through `PairedHosts`, each with a streamed chat answer, and once with a key that cannot be kept, after which the host must list no app. The script plays the parts the test can't: a model server that streams a fixed answer, the reference host on `127.0.0.1` with a state folder that is deleted afterwards, and the person at the host, who types the check phrase only if the app shows the same one. CI builds the example app and its tests but does not run them in a simulator.
 
 ## Licence
 

@@ -80,6 +80,8 @@ final class Session: ObservableObject {
         .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("host.json")
     private var client: OmlClient?
+    /// Counts "Forget host", so that work begun before one can tell.
+    private var forgotten = 0
     private var pairing: Pairing?
     private var link: HostLink?
     private var answer: ChatAnswer?
@@ -109,7 +111,13 @@ final class Session: ObservableObject {
 
     private func started(with key: Data) async throws -> OmlClient {
         if let client { return client }
+        let before = forgotten
         let new = try await OmlClient.start(secretKey: key)
+        guard before == forgotten else {
+            // Forgotten while starting: this client is not kept and dials nobody.
+            await new.close()
+            throw OmlError.Cancelled
+        }
         client = new
         return new
     }
@@ -218,7 +226,8 @@ final class Session: ObservableObject {
                 return false
             } catch {
                 guard step == .paired else { return false }
-                await startAfresh()
+                // An error the host answered with came over a connection that works.
+                if case OmlError.Host = error {} else { await startAfresh() }
                 guard step == .paired else { return false }  // forgotten while closing
                 if messages.count == before.count + 2, messages.last?.content.isEmpty == false {
                     // Part of the answer arrived, for example before the app went to the
@@ -266,6 +275,10 @@ final class Session: ObservableObject {
         let stream = try await link.chat(
             bodyJson: try chatBody(capability: "chat", messages: messages),
             maxWaitMs: nil, maxTotalMs: 600_000)
+        guard step == .paired else {  // forgotten while the request was on its way
+            stream.cancel()
+            return false
+        }
         answer = stream
         messages.append(("assistant", ""))
         while let event = try await stream.next() {
@@ -294,6 +307,7 @@ final class Session: ObservableObject {
     }
 
     private func forgetAll() throws {
+        forgotten += 1
         answer?.cancel()
         let old = client
         Task { await old?.close() }

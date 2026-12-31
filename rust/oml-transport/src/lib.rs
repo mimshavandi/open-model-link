@@ -183,13 +183,37 @@ pub async fn accept(incoming: Incoming, within: Duration) -> Option<Accepted> {
 /// it, or the other side's QUIC stack gave up on it. False while it is open and when the
 /// other side's program closed it, which is how a host refuses an app (§2.6).
 pub fn lost(connection: &Connection) -> bool {
-    !matches!(
-        connection.close_reason(),
-        None | Some(ConnectionError::ApplicationClosed(_))
-    )
+    is_lost(connection.close_reason().as_ref())
+}
+
+fn is_lost(reason: Option<&ConnectionError>) -> bool {
+    !matches!(reason, None | Some(ConnectionError::ApplicationClosed(_)))
 }
 
 /// Closes a connection at once. Requests on it get no answer (§2.6).
 pub fn close(connection: &Connection) {
     connection.close(VarInt::from_u32(0), b"");
+}
+
+#[cfg(test)]
+mod lost_tests {
+    use iroh::endpoint::{ApplicationClose, ConnectionError, VarInt};
+
+    use super::is_lost;
+
+    #[test]
+    fn only_an_open_connection_and_the_other_programs_close_are_not_lost() {
+        assert!(!is_lost(None));
+        let refused = ConnectionError::ApplicationClosed(ApplicationClose {
+            error_code: VarInt::from_u32(0),
+            reason: bytes::Bytes::new(),
+        });
+        assert!(!is_lost(Some(&refused)));
+
+        // A phone that slept, a peer that restarted, and this side closing.
+        assert!(is_lost(Some(&ConnectionError::TimedOut)));
+        assert!(is_lost(Some(&ConnectionError::Reset)));
+        assert!(is_lost(Some(&ConnectionError::LocallyClosed)));
+        assert!(is_lost(Some(&ConnectionError::VersionMismatch)));
+    }
 }

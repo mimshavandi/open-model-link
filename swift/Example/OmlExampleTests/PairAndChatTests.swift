@@ -19,7 +19,7 @@ final class PairAndChatTests: XCTestCase {
         let client = try await OmlClient.start(secretKey: try keys.loadOrCreate())
         let pairing = try await client.pair(offerText: offerText, manifestJson: exampleManifest)
         // The script compares this with the phrase the host shows, as a person would.
-        print("OML-PHRASE \(pairing.phrase())")
+        print("OML-PHRASE OML_OFFER \(pairing.phrase())")
         guard case .approved = try await pairing.wait() else {
             return XCTFail("the host did not approve")
         }
