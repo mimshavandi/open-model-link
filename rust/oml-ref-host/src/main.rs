@@ -40,11 +40,14 @@ use upstream::Upstream;
 const USAGE: &str = "\
 Usage:
   oml-ref-host run  --listen <ip:port> [--listen <ip:port>] [--state <folder>] [--name <name>]
-                    [--upstream http://127.0.0.1:<port>]
+                    [--upstream http://127.0.0.1:<port> [--show-model-server-errors]]
       Serve the paired apps. --listen names each local address to listen on; the host
       listens nowhere else. --upstream names a model server on this computer with an
       OpenAI-compatible /v1/chat/completions; with it the host serves chat, one request
-      at a time. While it runs, type a command and press Enter:
+      at a time. When the model server answers with an error, the host prints its
+      status only. --show-model-server-errors also prints what the server said, which
+      may show text of an app's request: use it to find a fault, not all the time.
+      While it runs, type a command and press Enter:
         pair              show a new pairing offer
         list              list the paired apps
         revoke <app id>   end an app's grant and close its connections
@@ -96,6 +99,7 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
     let mut state = PathBuf::from(".oml-host");
     let mut name = "Reference host".to_owned();
     let mut upstream = None;
+    let mut show_errors = false;
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         let mut value = |what: &str| rest.next().ok_or(format!("{arg} needs {what}"));
@@ -112,10 +116,15 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
             "--upstream" => {
                 upstream = Some(Upstream::parse(value("a model server address")?)?);
             }
+            "--show-model-server-errors" => show_errors = true,
             other if other.starts_with("--") => return Err(format!("unknown option {other}")),
             other => positional.push(other),
         }
     }
+    if show_errors && upstream.is_none() {
+        return Err("--show-model-server-errors goes with --upstream".into());
+    }
+    let upstream = upstream.map(|upstream: Upstream| upstream.showing_errors(show_errors));
     match positional.as_slice() {
         [command @ ("run" | "pair")] if !listen.is_empty() => Ok(Command::Run {
             listen,
@@ -541,6 +550,27 @@ mod tests {
                 upstream: None,
             })
         );
+        let upstream = Upstream::parse("http://127.0.0.1:8080").unwrap();
+        for (flag, shown) in [
+            (&[][..], false),
+            (&["--show-model-server-errors"][..], true),
+        ] {
+            let line = [
+                &[
+                    "run",
+                    "--listen",
+                    "127.0.0.1:1",
+                    "--upstream",
+                    "http://127.0.0.1:8080",
+                ][..],
+                flag,
+            ]
+            .concat();
+            let Ok(Command::Run { upstream: got, .. }) = parse_args(&args(&line)) else {
+                panic!("{line:?}");
+            };
+            assert_eq!(got, Some(upstream.showing_errors(shown)));
+        }
         let with_model = &["run", "--listen", "127.0.0.1:1", "--upstream"];
         assert!(matches!(
             parse_args(&args(
@@ -572,6 +602,12 @@ mod tests {
                 "http://192.168.1.9:8080",
             ],
             &["list", "--upstream", "http://127.0.0.1:8080"],
+            &[
+                "run",
+                "--listen",
+                "127.0.0.1:1",
+                "--show-model-server-errors",
+            ],
         ] {
             assert!(parse_args(&args(bad)).is_err(), "{bad:?}");
         }

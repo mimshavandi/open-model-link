@@ -29,6 +29,30 @@ const MAX_LINE_BYTES: usize = 1024 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Upstream {
     addr: SocketAddr,
+    /// Whether the text of the server's errors is shown to the person who runs the host.
+    /// Off unless asked for: a server's error can repeat words of the request it refused.
+    show_errors: bool,
+}
+
+/// What the host says about an answer that is an error: the status, and what the server
+/// said about it only if that was asked for.
+fn refusal(status: StatusCode, said: &[u8], show: bool) -> String {
+    if show {
+        let said = shorten(&clean(&String::from_utf8_lossy(said)), 300);
+        format!("answered {status}: {said}")
+    } else {
+        format!("answered {status}")
+    }
+}
+
+/// The same for an error object inside a streamed answer.
+fn stream_error(error: &Value, show: bool) -> String {
+    if show {
+        let said = shorten(&clean(&error.to_string()), 300);
+        format!("sent an error in the stream: {said}")
+    } else {
+        "sent an error in the stream".to_owned()
+    }
 }
 
 /// Stops the task that moves bytes to and from the server. Dropping it closes the
@@ -60,7 +84,17 @@ impl Upstream {
                  on a loopback address only"
             ));
         }
-        Ok(Self { addr })
+        Ok(Self {
+            addr,
+            show_errors: false,
+        })
+    }
+
+    /// Also shows what the server says in its errors, which can hold words of a request.
+    #[must_use]
+    pub fn showing_errors(mut self, show: bool) -> Self {
+        self.show_errors = show;
+        self
     }
 
     async fn open(
@@ -93,10 +127,12 @@ impl Upstream {
         if status.is_success() {
             return Ok((body, driver));
         }
-        // What the server says about it, for the person who runs the host.
-        let said = read(&mut body, 2048).await.unwrap_or_default();
-        let said = shorten(&clean(&String::from_utf8_lossy(&said)), 300);
-        let problem = format!("answered {status}: {said}");
+        let said = if self.show_errors {
+            read(&mut body, 2048).await.unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let problem = refusal(status, &said, self.show_errors);
         // A model the server doesn't have, or one it is still loading.
         Err(
             if status == StatusCode::NOT_FOUND || status == StatusCode::SERVICE_UNAVAILABLE {
@@ -148,6 +184,7 @@ async fn pass_on(
     mut body: Incoming,
     chunks: mpsc::Sender<Result<Value, BackendError>>,
     _driver: AbortOnDrop,
+    show_errors: bool,
 ) {
     let failed = |what: &str| Err(BackendError::Failed(what.to_owned()));
     let mut buffer = Vec::new();
@@ -177,10 +214,7 @@ async fn pass_on(
             }
             let chunk = match serde_json::from_slice::<Value>(&line) {
                 Ok(chunk) if chunk.get("error").is_none() && chunk.is_object() => Ok(chunk),
-                Ok(error) => Err(BackendError::Failed(format!(
-                    "sent an error in the stream: {}",
-                    shorten(&clean(&error.to_string()), 300)
-                ))),
+                Ok(error) => Err(BackendError::Failed(stream_error(&error, show_errors))),
                 Err(_) => failed("sent a chunk that is not JSON"),
             };
             let stop = chunk.is_err();
@@ -201,7 +235,7 @@ impl Backend for Upstream {
             let (body, driver) = self.open("/v1/chat/completions", &request).await?;
             if request["stream"] == Value::Bool(true) {
                 let (sender, receiver) = mpsc::channel(16);
-                tokio::spawn(pass_on(body, sender, driver));
+                tokio::spawn(pass_on(body, sender, driver, self.show_errors));
                 return Ok(ChatAnswer::Stream(receiver));
             }
             whole(body).await.map(ChatAnswer::Whole)
@@ -239,6 +273,23 @@ mod tests {
         ] {
             assert!(Upstream::parse(other).is_err(), "{other}");
         }
+    }
+
+    #[test]
+    fn what_the_server_says_in_an_error_is_shown_only_when_asked_for() {
+        let said = br#"{"error":{"message":"can't parse: my secret plan"}}"#;
+        let quiet = refusal(StatusCode::BAD_REQUEST, said, false);
+        assert_eq!(quiet, "answered 400 Bad Request");
+        assert!(refusal(StatusCode::BAD_REQUEST, said, true).contains("my secret plan"));
+
+        let error = serde_json::json!({ "error": { "message": "bad token near: my secret plan" } });
+        assert_eq!(stream_error(&error, false), "sent an error in the stream");
+        assert!(stream_error(&error, true).contains("my secret plan"));
+        assert!(
+            !Upstream::parse("http://127.0.0.1:8080")
+                .unwrap()
+                .show_errors
+        );
     }
 
     #[test]

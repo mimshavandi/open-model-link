@@ -337,12 +337,11 @@ async fn an_app_chats_through_the_reference_host_with_a_model_server() {
     drop(input);
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success());
-    // The person who runs the host is told what the server said.
+    // The person who runs the host is told the status, and not what the server said: its
+    // words can hold text of the request.
     let told = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        told.contains("answered 500") && told.contains("model.gguf"),
-        "{told}"
-    );
+    assert!(told.contains("answered 500"), "{told}");
+    assert!(!told.contains("model.gguf"), "{told}");
     assert!(told.contains("answered 404"), "{told}");
     let _ = std::fs::remove_dir_all(&state);
 }

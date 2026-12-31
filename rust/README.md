@@ -114,7 +114,7 @@ What the host does with a request:
 - counts the app's requests against the grant's limits (`rate_limited`, with the limit's name);
 - answers with only the fields the API defines, with the model's id as `model` and an `id` of its own. Whatever else the server adds, such as timings or file names, stays on the host, also inside tool calls. So does its reasoning, where a server sends that apart from the answer;
 - cancels the work on the server when the app closes the stream or goes away, when the app's grant ends or runs out, when the server sends nothing for too long, or when an answer takes more than 30 minutes in all. A request still in the queue when its grant ends never reaches the server;
-- tells the app only `model_unavailable` or `internal` when the server fails, and prints what the server said for you, on standard error.
+- tells the app only `model_unavailable` or `internal` when the server fails, and prints the server's status for you, on standard error. What the server said is not printed, because a server's error can repeat text of the request. `--show-model-server-errors` prints up to 300 characters of it as well: use it to find a fault, and know that it may show what an app sent.
 
 Embeddings are answered in the model's own size only: `dimensions` with another number is `unsupported_parameter`. The host learns the size from the answer, so that one check comes after the queue, not in its place in the order of checks.
 

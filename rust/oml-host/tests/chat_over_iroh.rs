@@ -39,6 +39,30 @@ struct Fake {
     cancelled: Arc<AtomicUsize>,
     /// Never sends a second chunk.
     stall: AtomicBool,
+    /// Requests that were dropped while they waited at the gate.
+    dropped: Arc<AtomicUsize>,
+}
+
+/// Counts a request that is dropped before it is answered.
+struct Asked(Arc<AtomicUsize>, bool);
+
+impl Drop for Asked {
+    fn drop(&mut self) {
+        if !self.1 {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Fake {
+    async fn wait_at_the_gate(&self) {
+        let gate = self.gate.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            let mut asked = Asked(self.dropped.clone(), false);
+            gate.notified().await;
+            asked.1 = true;
+        }
+    }
 }
 
 const SAYS: [&str; 3] = ["Hello", " there", "."];
@@ -47,6 +71,7 @@ impl Backend for Fake {
     fn embeddings(&self, request: Value) -> EmbeddingsFuture<'_> {
         Box::pin(async move {
             self.asked.lock().unwrap().push(request);
+            self.wait_at_the_gate().await;
             Ok(
                 json!({ "data": [{ "index": 0, "embedding": [0.25, 0.5, 1.0] }],
                 "model": "/home/someone/models/embed.gguf",
@@ -58,10 +83,7 @@ impl Backend for Fake {
     fn chat(&self, request: Value) -> BackendFuture<'_> {
         Box::pin(async move {
             self.asked.lock().unwrap().push(request.clone());
-            let gate = self.gate.lock().unwrap().clone();
-            if let Some(gate) = gate {
-                gate.notified().await;
-            }
+            self.wait_at_the_gate().await;
             if let Some(error) = self.fail.lock().unwrap().clone() {
                 return Err(error);
             }
@@ -676,6 +698,95 @@ async fn a_waiting_request_ends_when_its_grant_does() {
     gate.notify_waiters();
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(running.fake.asked.lock().unwrap().len(), 1);
+
+    client.close().await;
+    running.server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_that_is_not_streamed_is_dropped_when_the_app_goes() {
+    let watcher = new_client().await;
+    let embed = json!({ "model": "search", "input": "hello" });
+    // The app gives up one call, or goes away altogether.
+    for (path, body, closes) in [
+        ("/v1/chat/completions", ask(), false),
+        ("/v1/embeddings", embed.clone(), false),
+        ("/v1/chat/completions", ask(), true),
+        ("/v1/embeddings", embed, true),
+    ] {
+        let client = new_client().await;
+        let grants = vec![
+            grant_for(&client, Limits::default()),
+            grant_for(&watcher, Limits::default()),
+        ];
+        let running = start(ServeLimits::default(), 1, grants).await;
+        *running.fake.gate.lock().unwrap() = Some(Arc::new(Notify::new()));
+        let connection = Arc::new(connect(&running, &client).await);
+        let call = {
+            let connection = connection.clone();
+            tokio::spawn(async move { connection.call(Method::POST, path, Some(&body)).await })
+        };
+        let started = Instant::now();
+        while running.fake.asked.lock().unwrap().is_empty() {
+            assert!(started.elapsed() < Duration::from_secs(5));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let watching = connect(&running, &watcher).await;
+        assert_eq!(queue(&watching).await["host_state"], "busy");
+        if closes {
+            client.close().await;
+        } else {
+            call.abort();
+        }
+
+        // The model server is told, and the place is free for the next app.
+        let started = Instant::now();
+        while running.fake.dropped.load(Ordering::Relaxed) == 0
+            || queue(&watching).await["host_state"] != "idle"
+        {
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "{path}, closes {closes}: the work went on"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        if !closes {
+            client.close().await;
+        }
+        running.server.shutdown().await;
+    }
+    watcher.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn revoking_an_app_ends_its_running_stream_and_the_work() {
+    let client = new_client().await;
+    let running = start(
+        ServeLimits::default(),
+        1,
+        vec![grant_for(&client, Limits::default())],
+    )
+    .await;
+    *running.fake.between.lock().unwrap() = Duration::from_secs(30);
+    let connection = connect(&running, &client).await;
+    let mut stream = connection.chat_stream(&ask(), None).await.unwrap();
+    assert!(matches!(
+        stream.next().await.unwrap(),
+        Some(ChatEvent::Chunk(_))
+    ));
+
+    assert!(running.host.revoke(&client.id(), now()));
+    running.server.close_app(&client.id());
+    let ended = read(&mut stream).await;
+    assert!(ended.is_err(), "{ended:?}");
+    let started = Instant::now();
+    while running.fake.cancelled.load(Ordering::Relaxed) == 0 {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the work was not cancelled"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 
     client.close().await;
     running.server.shutdown().await;
