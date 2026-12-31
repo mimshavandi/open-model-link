@@ -22,6 +22,8 @@ const PENDING_AFTER_OFFER_SECS: u64 = 5 * 60;
 const OUTCOME_KEEP_SECS: u64 = 60 * 60;
 /// Wrong proofs allowed per minute, per app key and per network address (01 §1.3 step 3).
 const WRONG_PROOFS_PER_MINUTE: usize = 5;
+/// The longest an offer can be valid: 10 minutes (01 §1.2).
+pub const MAX_OFFER_SECS: u64 = 10 * 60;
 /// Offers that can be open at once.
 const MAX_OFFERS: usize = 8;
 
@@ -347,7 +349,7 @@ impl Host {
             return None;
         }
         let secret = PairingSecret::from_bytes(rand::random());
-        let expires_at = now + ttl_secs;
+        let expires_at = now.saturating_add(ttl_secs.min(MAX_OFFER_SECS));
         state.offers.push(OpenOffer {
             secret: secret.clone(),
             expires_at,
@@ -380,8 +382,28 @@ impl Host {
         state.sweep(now);
         state.grants.contains_key(app)
             || state.ended.contains_key(app)
-            || !state.offers.is_empty()
+            || state.offers.iter().any(|offer| !offer.used)
             || state.pending.iter().any(|p| p.app == *app)
+    }
+
+    /// Whether `app` has a live grant.
+    pub fn has_grant(&self, app: &EndpointId, now: u64) -> bool {
+        let mut state = self.state();
+        state.sweep(now);
+        state.grants.contains_key(app)
+    }
+
+    /// How much of a request's body is worth reading before [`Host::handle`] is called: the
+    /// answer depends on no byte past this. An app with no grant gets the pairing limit on
+    /// the pairing path and nothing elsewhere, so a stranger can't make the host read more.
+    pub fn body_limit(&self, app: &EndpointId, path: &str, now: u64) -> usize {
+        if path.split('?').next() == Some("/oml/v0/pair") {
+            MAX_PAIR_BODY_BYTES
+        } else if self.has_grant(app, now) {
+            self.config.max_request_bytes
+        } else {
+            0
+        }
     }
 
     /// Answers one request. `path` may carry a query, which is ignored.
@@ -401,7 +423,14 @@ impl Host {
                         .pending
                         .iter()
                         .any(|p| p.app == peer.app && p.id == id),
-                    None => path == "/oml/v0/pair" && !state.offers.is_empty(),
+                    // An offer that was used is no offer any more (01 §1.2): it admits no
+                    // stranger. An app whose own request is waiting may still ask, and is
+                    // told `offer_used`.
+                    None => {
+                        path == "/oml/v0/pair"
+                            && (state.offers.iter().any(|offer| !offer.used)
+                                || state.pending.iter().any(|p| p.app == peer.app))
+                    }
                 };
                 if !may_pair {
                     if state.ended.contains_key(&peer.app) {

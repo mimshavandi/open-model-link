@@ -5,7 +5,7 @@
 //! take and how much of a body is read, and that an app's connections close when its grant
 //! ends (01 §1.6).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -27,6 +27,10 @@ pub struct ServeLimits {
     pub connections: usize,
     /// Connections from one app.
     pub connections_per_app: usize,
+    /// Connections from apps with no grant, which can only be there to pair. They count
+    /// towards `connections` too, so the rest of it is kept for paired apps: strangers can't
+    /// take every place while an offer is open.
+    pub unpaired_connections: usize,
     /// Requests being answered on one connection. More wait their turn.
     pub requests_per_connection: usize,
     /// For a connection's handshake.
@@ -38,12 +42,13 @@ pub struct ServeLimits {
 }
 
 impl Default for ServeLimits {
-    /// 32 connections, 4 per app, 8 requests at once on each; 10 seconds for a handshake and
-    /// 30 for a request.
+    /// 32 connections, 4 per app and 8 for apps with no grant; 8 requests at once on each;
+    /// 10 seconds for a handshake and 30 for a request.
     fn default() -> Self {
         Self {
             connections: 32,
             connections_per_app: 4,
+            unpaired_connections: 8,
             requests_per_connection: 8,
             handshake: Duration::from_secs(10),
             request: Duration::from_secs(30),
@@ -57,13 +62,17 @@ impl Default for ServeLimits {
 struct Open {
     by_app: HashMap<EndpointId, Vec<Connection>>,
     count: usize,
+    /// The connections that were let in while their app had no grant, by their stable id.
+    unpaired: HashSet<usize>,
 }
 
 struct Shared {
     host: Arc<Host>,
     limits: ServeLimits,
     open: Mutex<Open>,
-    save: Box<dyn Fn(Saved) + Send + Sync>,
+    save: Arc<dyn Fn(Saved) + Send + Sync>,
+    /// Held while a save is handed over.
+    saving: Mutex<()>,
 }
 
 /// A running server. Dropping it stops accepting; [`Server::shutdown`] also closes what is
@@ -80,18 +89,35 @@ impl Shared {
     }
 
     /// Takes a place for a new connection, or says no.
-    fn admit(&self, accepted: &Accepted) -> bool {
+    fn admit(&self, accepted: &Accepted, paired: bool) -> bool {
         let mut open = self.open();
-        if open.count >= self.limits.connections {
+        if open.count >= self.limits.connections
+            || (!paired && open.unpaired.len() >= self.limits.unpaired_connections)
+            || open.by_app.get(&accepted.app).map_or(0, Vec::len) >= self.limits.connections_per_app
+        {
             return false;
         }
-        let of_app = open.by_app.entry(accepted.app).or_default();
-        if of_app.len() >= self.limits.connections_per_app {
-            return false;
-        }
-        of_app.push(accepted.connection.clone());
+        open.by_app
+            .entry(accepted.app)
+            .or_default()
+            .push(accepted.connection.clone());
         open.count += 1;
+        if !paired {
+            open.unpaired.insert(accepted.connection.stable_id());
+        }
         true
+    }
+
+    /// Hands the state to the program to save, off the async tasks: the program may write a
+    /// file. Saves are handed over one at a time and in order, each with the state as it is
+    /// when its turn comes, so an older state never lands after a newer one.
+    async fn save(self: &Arc<Self>) {
+        let shared = self.clone();
+        let saving = tokio::task::spawn_blocking(move || {
+            let _turn = shared.saving.lock().unwrap_or_else(PoisonError::into_inner);
+            (shared.save)(shared.host.saved());
+        });
+        let _ = saving.await;
     }
 
     fn forget(&self, app: &EndpointId, connection: &Connection) {
@@ -104,6 +130,7 @@ impl Shared {
                 open.by_app.remove(app);
             }
             open.count -= gone;
+            open.unpaired.remove(&connection.stable_id());
         }
     }
 
@@ -123,7 +150,7 @@ impl Shared {
             let now = now();
             let expired = self.host.take_expired(now);
             if !expired.is_empty() {
-                (self.save)(self.host.saved());
+                self.save().await;
             }
             let apps: Vec<EndpointId> = self.open().by_app.keys().copied().collect();
             for app in apps {
@@ -142,7 +169,8 @@ impl Shared {
         } = accepted.clone();
         // 02 §2.6: an app with no grant, no offer to answer and no pending request gets no
         // answer at all.
-        if !self.host.admits(&app, now()) || !self.admit(&accepted) {
+        let paired = self.host.has_grant(&app, now());
+        if !self.host.admits(&app, now()) || !self.admit(&accepted, paired) {
             oml_transport::close(&connection);
             return;
         }
@@ -195,13 +223,11 @@ impl Shared {
         after: Arc<Mutex<Option<After>>>,
     ) -> Response<Body> {
         let (head, mut body) = request.into_parts();
-        // Read one byte more than any request may have, and no further: the state machine
-        // answers `payload_too_large` in its place in the order of checks (04 §4.9).
-        let most = self
-            .host
-            .max_request_bytes()
-            .max(oml_proto::manifest::MAX_PAIR_BODY_BYTES)
-            + 1;
+        let path = head.uri.path_and_query().map_or("/", |p| p.as_str());
+        // Who is asking and for what decides how much of the body is read, before any of it
+        // is: one byte more than the request may have, and no further. The state machine
+        // then answers `payload_too_large` in its place in the order of checks (04 §4.9).
+        let most = self.host.body_limit(&peer.app, path, now()) + 1;
         let mut bytes = Vec::new();
         while bytes.len() < most {
             match body.frame().await {
@@ -218,7 +244,7 @@ impl Shared {
                 None => break,
             }
         }
-        let path = head.uri.path_and_query().map_or("/", |p| p.as_str());
+        drop(body);
         let Handled {
             reply,
             close_connections,
@@ -227,7 +253,8 @@ impl Shared {
             .host
             .handle(peer, head.method.as_str(), path, &bytes, now());
         if state_changed {
-            (self.save)(self.host.saved());
+            // Before the answer: an app that is told its grant ended can rely on it.
+            self.save().await;
         }
         let (then, response) = match reply {
             Reply::NoAnswer => (After::CloseAtOnce, status_only(StatusCode::FORBIDDEN)),
@@ -292,8 +319,11 @@ fn status_only(status: StatusCode) -> Response<Body> {
 impl Server {
     /// Serves `host` on `endpoint`, which must be a host endpoint (`oml_transport::bind`).
     ///
-    /// `save` is called with the state to write down whenever it changed. It runs on the
-    /// server's tasks: keep it short, or hand the state to a writer of your own.
+    /// `save` is called with the state to write down whenever the server changed it: an app
+    /// ended its grant, or a grant ran out. It is called on a thread where blocking is
+    /// allowed, one call at a time and in order, and the request that caused it is answered
+    /// only when it returns. What the program changes through [`Host`]'s own calls
+    /// (approving, revoking) is the program's to save.
     pub fn start(
         host: Arc<Host>,
         endpoint: Endpoint,
@@ -304,7 +334,8 @@ impl Server {
             host,
             limits,
             open: Mutex::default(),
-            save: Box::new(save),
+            save: Arc::new(save),
+            saving: Mutex::default(),
         });
         let accepting = {
             let (shared, endpoint) = (shared.clone(), endpoint.clone());

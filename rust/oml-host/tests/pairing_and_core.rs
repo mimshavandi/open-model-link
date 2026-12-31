@@ -198,15 +198,35 @@ fn pairing_checks_come_in_the_order_of_the_specification() {
         error_type(&pair(&pair_body(&offer, &APP, &invalid))),
         "offer_used"
     );
-    let other = call(
-        &host,
-        OTHER,
-        "POST",
-        "/oml/v0/pair",
-        &pair_body(&offer, &OTHER, &manifest()),
-        NOW,
-    );
-    assert_eq!(error_type(&other), "offer_used");
+    // To anyone else a used offer is no offer: with no other offer open, a stranger gets no
+    // answer and is not let in at all, and no body of theirs is read.
+    let stranger = |host: &Host| {
+        call(
+            host,
+            OTHER,
+            "POST",
+            "/oml/v0/pair",
+            &pair_body(&offer, &OTHER, &manifest()),
+            NOW,
+        )
+    };
+    assert_eq!(stranger(&host).reply, Reply::NoAnswer);
+    assert!(!host.admits(&OTHER, NOW));
+    assert!(host.admits(&APP, NOW));
+    assert_eq!(host.body_limit(&OTHER, "/oml/v0/grant", NOW), 0);
+    assert_eq!(host.body_limit(&OTHER, "/oml/v0/pair?x=1", NOW), 64 * 1024);
+    // While another offer is open, the stranger is told why the old one fails.
+    let second = host.new_offer(NOW, 300, vec![]).unwrap();
+    assert!(host.admits(&OTHER, NOW));
+    assert_eq!(error_type(&stranger(&host)), "offer_used");
+    host.cancel_offers();
+    assert_eq!(stranger(&host).reply, Reply::NoAnswer);
+    drop(second);
+
+    // An offer is never valid for longer than the 10 minutes the spec allows.
+    let long = host.new_offer(NOW, u64::MAX, vec![]).unwrap();
+    assert_eq!(long.expires_at, NOW + 600);
+    host.cancel_offers();
 
     // The host's phrase is the one the app computes from the answer.
     let nonce = parse_nonce(body(&accepted)["nonce_h"].as_str().unwrap()).unwrap();

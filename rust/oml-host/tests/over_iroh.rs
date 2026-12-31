@@ -305,3 +305,213 @@ async fn the_server_keeps_to_its_limits() {
     client.close().await;
     running.server.shutdown().await;
 }
+
+/// Whether the host lets this connection ask for pairing: it answers a pairing request that
+/// says nothing (`invalid_request`), or closes without an answer.
+async fn let_in(connection: &oml_client::HostConnection) -> bool {
+    match connection
+        .call(Method::POST, "/oml/v0/pair", Some(&json!({})))
+        .await
+    {
+        Err(ClientError::Api(e)) => {
+            assert_eq!(e.kind, ErrorType::InvalidRequest);
+            true
+        }
+        Err(ClientError::ClosedByHost | ClientError::Unreachable(_) | ClientError::CutOff) => false,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn strangers_cannot_take_the_places_of_paired_apps() {
+    let limits = ServeLimits {
+        connections: 3,
+        unpaired_connections: 1,
+        ..ServeLimits::default()
+    };
+    let running = start(limits).await;
+    let client = new_client().await;
+    // Pairing happens on a connection let in without a grant: it holds the one such place.
+    let first = paired(&running, &client).await;
+    let host_id = *first.host_id();
+    let _offer = running.offer();
+
+    let stranger = new_client().await;
+    let refused = match stranger.connect(&host_id, &running.addrs).await {
+        Ok(connection) => !let_in(&connection).await,
+        Err(_) => true,
+    };
+    assert!(refused, "a second connection without a grant was let in");
+
+    // The paired app still gets in, up to the limit on all connections.
+    let second = client.connect(&host_id, &running.addrs).await.unwrap();
+    second
+        .call(Method::GET, "/oml/v0/grant", None)
+        .await
+        .unwrap();
+    let third = client.connect(&host_id, &running.addrs).await.unwrap();
+    third
+        .call(Method::GET, "/oml/v0/grant", None)
+        .await
+        .unwrap();
+    assert_eq!(running.server.connections(), 3);
+    let fourth = match client.connect(&host_id, &running.addrs).await {
+        Ok(connection) => connection
+            .call(Method::GET, "/oml/v0/grant", None)
+            .await
+            .map(|_| ()),
+        Err(e) => Err(e),
+    };
+    assert!(fourth.is_err(), "a connection past the limit was served");
+    first
+        .call(Method::GET, "/oml/v0/grant", None)
+        .await
+        .unwrap();
+
+    client.close().await;
+    stranger.close().await;
+    running.server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_body_is_read_only_as_far_as_the_asker_may_send() {
+    let running = start(ServeLimits::default()).await;
+    let offer = running.offer();
+    let stranger = new_client().await;
+    let big = json!({"manifest": {"x": "y".repeat(100_000)}, "proof": "p"});
+
+    // On the pairing path a stranger may send 64 KiB: more is refused by name.
+    let connection = stranger
+        .connect(&offer.host_id, &running.addrs)
+        .await
+        .unwrap();
+    assert!(let_in(&connection).await);
+    let error = connection
+        .call(Method::POST, "/oml/v0/pair", Some(&big))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, ClientError::Api(e) if e.kind == ErrorType::PayloadTooLarge),
+        "{error:?}"
+    );
+    // Anywhere else a stranger is owed no answer, and nothing of the body is waited for:
+    // the connection closes although the request never ends.
+    let key = oml_transport::generate_key();
+    let raw_app = oml_transport::bind(Role::App, &key, &[]).await.unwrap();
+    let raw = oml_transport::connect(
+        &raw_app,
+        &offer.host_id,
+        &running.addrs,
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    let (mut send, mut recv) = raw.open_bi().await.unwrap();
+    send.write_all(b"POST /oml/v0/grant HTTP/1.1\r\nContent-Length: 1000000\r\n\r\nab")
+        .await
+        .unwrap();
+    let started = std::time::Instant::now();
+    let answer = tokio::time::timeout(Duration::from_secs(5), recv.read_to_end(4096))
+        .await
+        .expect("the host closes");
+    assert!(answer.map_or(true, |bytes| bytes.is_empty()));
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
+
+    raw_app.close().await;
+    stranger.close().await;
+    running.server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn requests_past_the_limit_on_a_connection_wait_their_turn() {
+    let limits = ServeLimits {
+        requests_per_connection: 2,
+        request: Duration::from_millis(700),
+        ..ServeLimits::default()
+    };
+    let running = start(limits).await;
+    let offer = running.offer();
+    let key = oml_transport::generate_key();
+    let app = oml_transport::bind(Role::App, &key, &[]).await.unwrap();
+    let raw = oml_transport::connect(&app, &offer.host_id, &running.addrs, Duration::from_secs(5))
+        .await
+        .unwrap();
+    let ask = b"GET /oml/v0/pair HTTP/1.1\r\n\r\n";
+
+    // With nothing else going on, an answer comes at once.
+    let (mut send, mut recv) = raw.open_bi().await.unwrap();
+    let started = std::time::Instant::now();
+    send.write_all(ask).await.unwrap();
+    assert!(
+        recv.read_to_end(4096)
+            .await
+            .unwrap()
+            .starts_with(b"HTTP/1.1 405")
+    );
+    let alone = started.elapsed();
+
+    // Two requests that never finish take both turns. A third waits until the host gives
+    // up on one of them, and is then answered.
+    let mut stalled = Vec::new();
+    for _ in 0..2 {
+        let (mut send, recv) = raw.open_bi().await.unwrap();
+        send.write_all(b"POST /oml/v0/pair HTTP/1.1\r\nContent-Length: 10\r\n\r\n1")
+            .await
+            .unwrap();
+        stalled.push((send, recv));
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let (mut send, mut recv) = raw.open_bi().await.unwrap();
+    let started = std::time::Instant::now();
+    send.write_all(ask).await.unwrap();
+    assert!(
+        recv.read_to_end(4096)
+            .await
+            .unwrap()
+            .starts_with(b"HTTP/1.1 405")
+    );
+    let waited = started.elapsed();
+    assert!(
+        waited >= Duration::from_millis(400),
+        "{waited:?}, alone {alone:?}"
+    );
+    assert!(alone < Duration::from_millis(400), "{alone:?}");
+
+    app.close().await;
+    running.server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handshake_that_takes_too_long_is_dropped() {
+    // No handshake finishes in a nanosecond: every one runs into the limit.
+    let limits = ServeLimits {
+        handshake: Duration::from_nanos(1),
+        ..ServeLimits::default()
+    };
+    let running = start(limits).await;
+    let offer = running.offer();
+    let quick = oml_client::Timeouts {
+        connect: Duration::from_secs(2),
+        response: Duration::from_secs(2),
+        ..oml_client::Timeouts::default()
+    };
+    let client = Client::with_timeouts(&oml_client::generate_key(), quick)
+        .await
+        .unwrap();
+    let outcome = match client.connect(&offer.host_id, &running.addrs).await {
+        Ok(connection) => connection
+            .call(Method::POST, "/oml/v0/pair", Some(&json!({})))
+            .await
+            .map(|_| ()),
+        Err(e) => Err(e),
+    };
+    let error = outcome.unwrap_err();
+    assert!(!matches!(error, ClientError::Api(_)), "{error:?}");
+    assert_eq!(running.server.connections(), 0);
+    client.close().await;
+    running.server.shutdown().await;
+}
