@@ -38,7 +38,9 @@ def test_pairing_vector(case):
     proof = hmac.new(secret, b"oml-pair-v0" + host + app + digest, hashlib.sha256).digest()
     assert _b64(proof) == case["proof"]
 
-    hashed = hashlib.sha256(b"oml-check-v0" + host + app + bytes.fromhex(case["nonce_h"])).digest()
+    nonce = base64.urlsafe_b64decode(case["nonce_h"] + "==")
+    assert len(nonce) == 16
+    hashed = hashlib.sha256(b"oml-check-v0" + host + app + nonce).digest()
     number = int.from_bytes(hashed[:4], "big") % 1_000_000
     assert f"{number // 1000:03d} {number % 1000:03d}" == case["check_phrase"]
 

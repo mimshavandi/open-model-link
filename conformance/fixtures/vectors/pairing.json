@@ -1,5 +1,5 @@
 {
-  "about": "Test vectors for pairing (spec/01-pairing.md §1.2, §1.3, §1.5). Ids, secrets and nonces are hex or base64url as on the wire; ids here are arbitrary 32-byte values, where real ones are Ed25519 public keys. manifest_jcs is the RFC 8785 form of manifest, manifest_digest its SHA-256, proof the HMAC-SHA-256 of §1.3 step 2 in base64url without padding, check_phrase the phrase of §1.3 step 5.",
+  "about": "Test vectors for pairing (spec/01-pairing.md §1.2, §1.3, §1.5). Every value is written as it is on the wire: ids in lowercase hex, the secret and nonce_h in base64url without padding; ids here are arbitrary 32-byte values, where real ones are Ed25519 public keys. manifest_jcs is the RFC 8785 form of manifest, manifest_digest its SHA-256, proof the HMAC-SHA-256 of §1.3 step 2 in base64url without padding, check_phrase the phrase of §1.3 step 5.",
   "pairing": [
     {
       "description": "The suite's chat-minimal manifest; ids are the bytes 0x00..0x1f and 0x20..0x3f.",
@@ -20,7 +20,7 @@
           }
         ]
       },
-      "nonce_h": "6465666768696a6b6c6d6e6f70717273",
+      "nonce_h": "ZGVmZ2hpamtsbW5vcHFycw",
       "manifest_jcs": "{\"app\":{\"name\":\"Fixture App\"},\"capabilities\":[{\"id\":\"chat\",\"purpose\":\"Answers questions.\",\"type\":\"chat\"}],\"oml\":\"0.1\",\"purpose\":\"A manifest fixture for the conformance suite.\"}",
       "manifest_digest": "1c1e7b9342f20701678e0179e6532e44f7a9a20e2b0db71f323006cd72a6f995",
       "proof": "7J_NzFew2fk_9OCofLe0iuhBruSd6zTBZnaI43O8n54",
@@ -58,7 +58,7 @@
           "developer": "Example Developer"
         }
       },
-      "nonce_h": "7a1e40e9d3182d394e986f0909001919",
+      "nonce_h": "eh5A6dMYLTlOmG8JCQAZGQ",
       "manifest_jcs": "{\"app\":{\"developer\":\"Example Developer\",\"name\":\"Café Ünïcode 写作 😀\"},\"capabilities\":[{\"constraints\":{\"languages\":[\"de\",\"fa\"],\"min_context_tokens\":8192,\"x-é\":3,\"x-z\":4,\"x-😀\":2,\"x-ﬁle\":1},\"id\":\"writer\",\"purpose\":\"Drafts stories.\",\"required\":true,\"type\":\"chat\"}],\"oml\":\"0.1\",\"purpose\":\"Writes \\\"scripts\\\" with a backslash \\\\ and a tab\\there.\"}",
       "manifest_digest": "5b04ca5704e833009e7aa27a9c17ca3242caa5ff15b60eba556a61bae4748622",
       "proof": "rf8uiSVA1FetVCYjy4Tfw4yWeeSalXpP545PME5NlpI",
@@ -83,7 +83,7 @@
           }
         ]
       },
-      "nonce_h": "48cf03f9e28e7cadb62802919a8c8953",
+      "nonce_h": "SM8D-eKOfK22KAKRmoyJUw",
       "manifest_jcs": "{\"app\":{\"name\":\"Fixture App\"},\"capabilities\":[{\"id\":\"chat\",\"purpose\":\"Answers questions.\",\"type\":\"chat\"}],\"oml\":\"0.1\",\"purpose\":\"A manifest fixture for the conformance suite.\"}",
       "manifest_digest": "1c1e7b9342f20701678e0179e6532e44f7a9a20e2b0db71f323006cd72a6f995",
       "proof": "Y5zywwqAonO0iFK0j-F61Q3JAP2yaxPzz-IFpTbBrPs",

@@ -88,6 +88,12 @@ pub fn verify_proof(
         .is_ok()
 }
 
+/// The host's `nonce_h` as the pairing answer carries it: 16 bytes, base64url without padding
+/// (§1.3 step 4).
+pub fn parse_nonce(text: &str) -> Option<[u8; 16]> {
+    encoding::from_b64url(text)
+}
+
 /// The 6-digit check phrase both sides show (§1.3 step 5). `Display` writes it as two groups
 /// of three with leading zeros, for example `048 213`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,5 +179,11 @@ mod tests {
         assert_eq!(CheckPhrase(999_999).to_string(), "999 999");
         let (host, app) = ids();
         assert!(CheckPhrase::new(&host, &app, &[0; 16]).value() < 1_000_000);
+        assert_eq!(
+            parse_nonce("AAECAwQFBgcICQoLDA0ODw"),
+            Some(core::array::from_fn(|i| i as u8))
+        );
+        assert_eq!(parse_nonce("AAECAwQFBgcICQoLDA0ODw=="), None);
+        assert_eq!(parse_nonce("AAECAwQFBgcICQoLDA0O"), None);
     }
 }

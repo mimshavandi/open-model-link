@@ -6,7 +6,7 @@ use std::path::Path;
 use oml_proto::EndpointId;
 use oml_proto::manifest::{self, V01_TYPES};
 use oml_proto::offer::{Offer, PairingSecret};
-use oml_proto::pairing::{CheckPhrase, ManifestDigest, proof, verify_proof};
+use oml_proto::pairing::{CheckPhrase, ManifestDigest, parse_nonce, proof, verify_proof};
 use serde_json::Value;
 
 fn vectors() -> Value {
@@ -17,11 +17,6 @@ fn vectors() -> Value {
 
 fn id(v: &Value) -> EndpointId {
     v.as_str().unwrap().parse().unwrap()
-}
-
-fn hex16(v: &Value) -> [u8; 16] {
-    let s = v.as_str().unwrap();
-    core::array::from_fn(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap())
 }
 
 fn secret(v: &Value) -> PairingSecret {
@@ -64,7 +59,11 @@ fn pairing_vectors() {
             &digest,
             case["proof"].as_str().unwrap()
         ));
-        let phrase = CheckPhrase::new(&host, &app, &hex16(&case["nonce_h"]));
+        let phrase = CheckPhrase::new(
+            &host,
+            &app,
+            &parse_nonce(case["nonce_h"].as_str().unwrap()).unwrap(),
+        );
         assert_eq!(phrase.to_string(), case["check_phrase"], "{what}");
     }
 }
