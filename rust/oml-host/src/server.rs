@@ -266,11 +266,17 @@ impl Shared {
                         Some(After::Chat)
                     )
                 };
-                let served = match tokio::time::timeout(shared.limits.request, &mut serving).await {
-                    Ok(served) => Ok(served),
-                    // An accepted chat goes on under its own limits.
-                    Err(_) if chat() => Ok(serving.await),
-                    Err(elapsed) => Err(elapsed),
+                // An accepted chat goes on under its own limits while the model server works
+                // or a stream runs, and no longer than those allow in all. What is left
+                // after that, writing an answer that is ready, is under the request limit
+                // again: an app that doesn't read it doesn't keep it in memory for good.
+                let end_by = tokio::time::Instant::now() + shared.limits.chat.total();
+                let served = loop {
+                    match tokio::time::timeout(shared.limits.request, &mut serving).await {
+                        Ok(served) => break Ok(served),
+                        Err(_) if chat() && tokio::time::Instant::now() < end_by => {}
+                        Err(elapsed) => break Err(elapsed),
+                    }
                 };
                 drop(turn);
                 let after = after.lock().unwrap_or_else(PoisonError::into_inner).take();
@@ -342,7 +348,14 @@ impl Shared {
             };
             // From here the chat's own limits apply, not the limit on one request.
             *after.lock().unwrap_or_else(PoisonError::into_inner) = Some(After::Chat);
-            return answer_ticket(self.host.clone(), backend, ticket, self.limits.chat, now).await;
+            let streamed = ticket.streamed();
+            let response =
+                answer_ticket(self.host.clone(), backend, ticket, self.limits.chat, now).await;
+            if !streamed {
+                // The answer is whole: only its writing is left.
+                *after.lock().unwrap_or_else(PoisonError::into_inner) = Some(After::Nothing);
+            }
+            return response;
         }
         if state_changed {
             // Before the answer: an app that is told its grant ended can rely on it.
@@ -406,8 +419,8 @@ enum After {
     CloseApp,
     /// No answer is due: close the connection (02 §2.6).
     CloseAtOnce,
-    /// The request is a chat that was accepted: it runs under [`ChatLimits`], for as long
-    /// as those allow.
+    /// The request is a chat that was accepted and is not answered in full yet: it runs
+    /// under [`ChatLimits`], for as long as those allow.
     Chat,
 }
 

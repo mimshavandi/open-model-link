@@ -109,8 +109,21 @@ fn check_message(found: &mut Found, message: &Value, at: &str) {
                     let at = format!("{at}[{index}]");
                     let call = call.as_object().expect("checked above");
                     only(found, call, &["id", "type", "function"], &at);
+                    for name in ["id", "type"] {
+                        if get(call, name).is_some_and(|v| !v.is_string()) {
+                            found.invalid(&format!("{at}.{name}"), "That field is a string.");
+                        }
+                    }
                     match get(call, "function").and_then(Value::as_object) {
                         Some(function) => {
+                            for name in ["name", "arguments"] {
+                                if !get(function, name).is_some_and(Value::is_string) {
+                                    found.invalid(
+                                        &format!("{at}.function.{name}"),
+                                        "A tool call's function has a name and arguments, as strings.",
+                                    );
+                                }
+                            }
                             only(
                                 found,
                                 function,
@@ -161,6 +174,12 @@ fn check_part(found: &mut Found, part: &Value, at: &str) {
                 return found.invalid(&inner, "An image part has an image_url object.");
             };
             only(found, image, &["url", "detail"], &inner);
+            if !matches!(
+                get(image, "detail").map(Value::as_str),
+                None | Some(Some("auto" | "low" | "high"))
+            ) {
+                found.invalid(&format!("{inner}.detail"), "detail is auto, low or high.");
+            }
             match get(image, "url").and_then(Value::as_str) {
                 Some(url) if url.starts_with("data:") => {}
                 // The host fetches nothing from the internet for an app (04 §4.5).
@@ -258,7 +277,16 @@ fn check_request(found: &mut Found, fields: &Map<String, Value>) {
             Some(format) => {
                 only(found, format, &["type", "json_schema"], "response_format");
                 match get(format, "type").and_then(Value::as_str) {
-                    Some("text" | "json_object") => {}
+                    // A schema with another type would reach the model server without the
+                    // grant's `json_output` being asked about.
+                    Some("text" | "json_object") => {
+                        if get(format, "json_schema").is_some() {
+                            found.invalid(
+                                "response_format.json_schema",
+                                "json_schema goes with the type json_schema only.",
+                            );
+                        }
+                    }
                     // What is inside `json_schema` is the app's data, not request fields.
                     Some("json_schema") => {
                         if !get(format, "json_schema").is_some_and(Value::is_object) {
@@ -289,14 +317,25 @@ fn check_request(found: &mut Found, fields: &Map<String, Value>) {
     }
     if let Some(choice) = get(fields, "tool_choice") {
         match choice {
-            Value::String(_) => {}
+            Value::String(choice) if matches!(choice.as_str(), "none" | "auto" | "required") => {}
             Value::Object(choice) => {
                 only(found, choice, &["type", "function"], "tool_choice");
-                if let Some(function) = get(choice, "function").and_then(Value::as_object) {
+                let function = get(choice, "function").and_then(Value::as_object);
+                if let Some(function) = function {
                     only(found, function, &["name"], "tool_choice.function");
                 }
+                let named = function.is_some_and(|f| get(f, "name").is_some_and(Value::is_string));
+                if get(choice, "type").and_then(Value::as_str) != Some("function") || !named {
+                    found.invalid(
+                        "tool_choice",
+                        "A tool_choice object has type function and a function with a name.",
+                    );
+                }
             }
-            _ => found.invalid("tool_choice", "tool_choice is a string or an object."),
+            _ => found.invalid(
+                "tool_choice",
+                "tool_choice is none, auto, required or an object.",
+            ),
         }
     }
     match get(fields, "n") {
@@ -331,6 +370,18 @@ fn check_tool(found: &mut Found, tool: &Value, at: &str) {
     );
     if !get(function, "name").is_some_and(Value::is_string) {
         found.invalid(&format!("{inner}.name"), "A function has a name.");
+    }
+    if get(function, "description").is_some_and(|v| !v.is_string()) {
+        found.invalid(&format!("{inner}.description"), "description is a string.");
+    }
+    if get(function, "strict").is_some_and(|v| !v.is_boolean()) {
+        found.invalid(&format!("{inner}.strict"), "strict is true or false.");
+    }
+    if get(function, "parameters").is_some_and(|v| !v.is_object()) {
+        found.invalid(
+            &format!("{inner}.parameters"),
+            "parameters is a JSON Schema object.",
+        );
     }
 }
 
@@ -411,12 +462,14 @@ fn resolve<'a>(
 }
 
 impl Resolved<'_> {
-    /// A model the capability is bound to. Asked for by id, it is that one.
-    fn model(&self, asked: &str) -> Result<&String, ApiError> {
+    /// A model the capability is bound to and the host still has (03 §3.6). Asked for by
+    /// id, it is that one.
+    fn model(&self, asked: &str, has_model: &dyn Fn(&str) -> bool) -> Result<&String, ApiError> {
+        let mut bound = self.capability.models.iter().filter(|m| has_model(m));
         let model = if self.by_capability {
-            self.capability.models.first()
+            bound.next()
         } else {
-            self.capability.models.iter().find(|m| *m == asked)
+            bound.find(|m| *m == asked)
         };
         model.ok_or_else(|| {
             ApiError::new(
@@ -430,7 +483,11 @@ impl Resolved<'_> {
 
 /// Checks a chat request's body against `grant` and says how to run it, or which error the
 /// order of checks gives (04 §4.9, from `invalid_request` to `unsupported_parameter`).
-pub fn plan(body: &[u8], grant: &Grant) -> Result<ChatPlan, ApiError> {
+pub fn plan(
+    body: &[u8],
+    grant: &Grant,
+    has_model: &dyn Fn(&str) -> bool,
+) -> Result<ChatPlan, ApiError> {
     let invalid = |message: &str| ApiError::new(ErrorType::InvalidRequest, message);
     let request: Value =
         serde_json::from_slice(body).map_err(|_| invalid("The request body is not JSON."))?;
@@ -479,7 +536,7 @@ pub fn plan(body: &[u8], grant: &Grant) -> Result<ChatPlan, ApiError> {
             );
         }
     }
-    let model = resolved.model(asked)?;
+    let model = resolved.model(asked, has_model)?;
     if let Some(error) = found.unsupported.take() {
         return Err(error);
     }
@@ -528,7 +585,11 @@ pub struct EmbeddingsPlan {
 }
 
 /// Checks an embeddings request's body against `grant` (04 §4.6), as [`plan`] does for chat.
-pub fn plan_embeddings(body: &[u8], grant: &Grant) -> Result<EmbeddingsPlan, ApiError> {
+pub fn plan_embeddings(
+    body: &[u8],
+    grant: &Grant,
+    has_model: &dyn Fn(&str) -> bool,
+) -> Result<EmbeddingsPlan, ApiError> {
     let invalid = |message: &str| ApiError::new(ErrorType::InvalidRequest, message);
     let request: Value =
         serde_json::from_slice(body).map_err(|_| invalid("The request body is not JSON."))?;
@@ -585,7 +646,7 @@ pub fn plan_embeddings(body: &[u8], grant: &Grant) -> Result<EmbeddingsPlan, Api
         |kind| kind == "embeddings",
         "That capability is not for embeddings.",
     )?;
-    let model = resolved.model(asked)?;
+    let model = resolved.model(asked, has_model)?;
     if let Some(error) = found.unsupported.take() {
         return Err(error);
     }
@@ -676,8 +737,11 @@ fn tool_calls(from: &Value) -> Option<Value> {
         .map(|call| {
             let mut out = Map::new();
             // `index` is in a streamed call only.
-            for name in ["index", "id", "type"] {
-                if call[name].is_string() || call[name].is_u64() {
+            if call["index"].is_u64() {
+                out.insert("index".into(), call["index"].clone());
+            }
+            for name in ["id", "type"] {
+                if call[name].is_string() {
                     out.insert(name.into(), call[name].clone());
                 }
             }
@@ -817,7 +881,7 @@ mod tests {
     }
 
     fn ask(body: Value) -> Result<ChatPlan, ApiError> {
-        plan(body.to_string().as_bytes(), &grant())
+        plan(body.to_string().as_bytes(), &grant(), &|_| true)
     }
 
     fn body(model: &str) -> Value {
@@ -827,6 +891,67 @@ mod tests {
     fn refused(body: Value) -> (ErrorType, Option<String>) {
         let error = ask(body).unwrap_err();
         (error.kind, error.param)
+    }
+
+    #[test]
+    fn only_a_bound_model_the_host_still_has_is_used() {
+        let ask = |model: &str, has: &dyn Fn(&str) -> bool| {
+            plan(body(model).to_string().as_bytes(), &grant(), has)
+        };
+        // The first bound model is gone: the capability's next one serves.
+        assert_eq!(ask("main", &|id| id != "m1").unwrap().model, "m2");
+        for model in ["main", "m1"] {
+            let error = ask(model, &|id| id == "m3").unwrap_err();
+            assert_eq!(error.kind, ErrorType::CapabilityMissing, "{model}");
+        }
+    }
+
+    #[test]
+    fn values_of_the_wrong_type_are_refused_by_path() {
+        let with = |name: &str, value: Value| {
+            let mut body = body("main");
+            body[name] = value;
+            refused(body)
+        };
+        let invalid = |param: &str| (ErrorType::InvalidRequest, Some(param.to_owned()));
+        assert_eq!(
+            with("tool_choice", json!("anything")),
+            invalid("tool_choice")
+        );
+        assert_eq!(
+            with(
+                "tool_choice",
+                json!({ "type": "function", "function": { "name": 1 } })
+            ),
+            invalid("tool_choice")
+        );
+        let tool = |function: Value| json!([{ "type": "function", "function": function }]);
+        assert_eq!(
+            with("tools", tool(json!({ "name": "f", "strict": "yes" }))),
+            invalid("tools[0].function.strict")
+        );
+        assert_eq!(
+            with("tools", tool(json!({ "name": "f", "description": 1 }))),
+            invalid("tools[0].function.description")
+        );
+        assert_eq!(
+            with(
+                "response_format",
+                json!({ "type": "text", "json_schema": { "name": "s" } })
+            ),
+            invalid("response_format.json_schema")
+        );
+        let mut calls = body("main");
+        calls["messages"] = json!([
+            { "role": "user", "content": "Hi." },
+            { "role": "assistant", "tool_calls": [
+                { "id": 7, "type": "function", "function": { "name": "f", "arguments": {} } }
+            ]},
+        ]);
+        let error = ask(calls).unwrap_err();
+        assert_eq!(error.kind, ErrorType::InvalidRequest);
+        assert_eq!(error.param.as_deref(), Some("messages[1].tool_calls[0].id"));
+        assert!(ask(body("main")).is_ok());
     }
 
     #[test]
@@ -883,7 +1008,7 @@ mod tests {
             request
         };
         assert_eq!(
-            plan(b"{\"model\": ", &grant()).unwrap_err().kind,
+            plan(b"{\"model\": ", &grant(), &|_| true).unwrap_err().kind,
             InvalidRequest
         );
         assert_eq!(refused(json!({ "model": "main" })).0, InvalidRequest);
@@ -993,12 +1118,14 @@ mod tests {
         let remote = plan(
             image("https://example.com/a.png").to_string().as_bytes(),
             &vision,
+            &|_| true,
         );
         assert_eq!(remote.unwrap_err().kind, ErrorType::UnsupportedParameter);
         assert!(
             plan(
                 image("data:image/png;base64,AAAA").to_string().as_bytes(),
-                &vision
+                &vision,
+                &|_| true,
             )
             .is_ok()
         );
@@ -1006,7 +1133,7 @@ mod tests {
 
     #[test]
     fn embeddings_are_checked_like_chat_and_answered_in_the_form_asked_for() {
-        let ask = |body: Value| plan_embeddings(body.to_string().as_bytes(), &grant());
+        let ask = |body: Value| plan_embeddings(body.to_string().as_bytes(), &grant(), &|_| true);
         let kind = |body: Value| {
             let error = ask(body).unwrap_err();
             (error.kind, error.param)

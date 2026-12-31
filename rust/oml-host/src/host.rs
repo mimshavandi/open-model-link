@@ -116,6 +116,14 @@ pub struct Ticket {
     pub queue_events: bool,
 }
 
+impl Ticket {
+    /// Whether the answer is a stream that goes on after its head.
+    #[must_use]
+    pub fn streamed(&self) -> bool {
+        matches!(&self.plan, Planned::Chat(plan) if plan.stream)
+    }
+}
+
 /// Whether a queued request may run now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Turn {
@@ -299,6 +307,8 @@ enum Sender {
 struct Work {
     id: String,
     app: EndpointId,
+    /// The grant it was checked against. Under another grant it doesn't run.
+    grant_id: String,
     running: bool,
     /// The order of arrival.
     arrived: u64,
@@ -415,7 +425,10 @@ impl State {
     /// The position and the estimate for the waiting request at `index` of [`State::waiting`].
     fn place(&self, index: usize) -> (u64, Option<u64>) {
         match self.hold {
-            Some(hold) => (hold.position + index as u64, hold.estimated_wait_ms),
+            Some(hold) => (
+                hold.position.saturating_add(index as u64),
+                hold.estimated_wait_ms,
+            ),
             // This crate measures nothing, so it has no estimate of its own.
             None => ((self.running() + index) as u64, None),
         }
@@ -545,8 +558,25 @@ impl Host {
     }
 
     /// Answers one request. `path` may carry a query, which is ignored.
+    ///
+    /// This takes no work for the model server: a chat or embeddings request is refused
+    /// with `model_unavailable`. A program that runs them calls [`Host::handle_with`] and
+    /// sees to the [`Ticket`].
     pub fn handle(&self, peer: Peer, method: &str, path: &str, body: &[u8], now: u64) -> Handled {
-        self.handle_with(peer, method, path, RequestOptions::default(), body, now)
+        let mut handled =
+            self.handle_with(peer, method, path, RequestOptions::default(), body, now);
+        if let Some(ticket) = handled.ticket.take() {
+            // Left in the queue with nobody to run it, it would hold up every other request.
+            self.finish(&ticket.id);
+            handled.reply = error_reply(
+                &ApiError::new(
+                    ErrorType::ModelUnavailable,
+                    "The model can't run on this computer right now.",
+                )
+                .with_detail("reason", "no_model_server"),
+            );
+        }
+        handled
     }
 
     /// [`Host::handle`], with what the request's headers ask of the queue.
@@ -668,11 +698,13 @@ impl Host {
                 }
                 ("GET", "/oml/v0/queue") => answer(200, Self::queue(&state, &peer.app)),
                 ("POST", "/v1/chat/completions" | "/v1/embeddings") => {
+                    let models = &self.config.models;
+                    let has_model = |id: &str| models.iter().any(|model| model.id == id);
                     let planned = |grant: &Grant| {
                         if path == "/v1/embeddings" {
-                            chat::plan_embeddings(body, grant).map(Planned::Embeddings)
+                            chat::plan_embeddings(body, grant, &has_model).map(Planned::Embeddings)
                         } else {
-                            chat::plan(body, grant).map(Planned::Chat)
+                            chat::plan(body, grant, &has_model).map(Planned::Chat)
                         }
                     };
                     match self.begin(&mut state, &peer.app, options, planned, now) {
@@ -761,6 +793,7 @@ impl Host {
         }
         let plan = planned(grant).map_err(|error| error_reply(&error))?;
         let limits = grant.limits.clone();
+        let grant_id = grant.grant_id.clone();
 
         let limited = |limit: &str| {
             ApiError::new(
@@ -814,6 +847,7 @@ impl Host {
         state.work.push(Work {
             id: id.clone(),
             app: *app,
+            grant_id,
             running: false,
             arrived: state.tick,
         });
@@ -826,20 +860,18 @@ impl Host {
     }
 
     /// Whether the queued request `id` may run now. On [`Turn::Start`] it counts as
-    /// running until [`Host::finish`]. A request whose app's grant has ended or run out is
-    /// [`Turn::Gone`], also while it runs.
+    /// running until [`Host::finish`]. A request whose grant has ended, run out or been
+    /// replaced by a new one is [`Turn::Gone`], also while it runs.
     pub fn turn(&self, id: &str, now: u64) -> Turn {
         let mut state = self.state();
-        let granted = |state: &State, app: &EndpointId| {
-            state
-                .grants
-                .get(app)
-                .is_some_and(|grant| grant.expires_at.is_none_or(|end| end > now))
-        };
-        let Some(app) = state.work.iter().find(|w| w.id == id).map(|w| w.app) else {
+        let Some(work) = state.work.iter().find(|w| w.id == id) else {
             return Turn::Gone;
         };
-        if !granted(&state, &app) {
+        let app = work.app;
+        let granted = state.grants.get(&app).is_some_and(|grant| {
+            grant.grant_id == work.grant_id && grant.expires_at.is_none_or(|end| end > now)
+        });
+        if !granted {
             state.work.retain(|w| w.id != id);
             drop(state);
             self.queue_changed.notify_waiters();

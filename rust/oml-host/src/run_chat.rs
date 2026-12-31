@@ -85,6 +85,14 @@ pub struct ChatLimits {
     pub queue_events_every: Duration,
 }
 
+impl ChatLimits {
+    /// The longest an accepted request can take from start to end under these limits.
+    #[must_use]
+    pub fn total(&self) -> Duration {
+        self.queue_wait + self.start + self.whole + self.write
+    }
+}
+
 impl Default for ChatLimits {
     /// An hour in the queue, 10 minutes for an answer to begin, 2 minutes between chunks,
     /// 30 minutes for a whole answer, streamed or not, 30 seconds for the app to take a
@@ -157,6 +165,9 @@ fn revoked() -> ApiError {
     )
 }
 
+/// How long one line of queue feedback may wait for the app to take it.
+const FEEDBACK_WAIT: Duration = Duration::from_millis(100);
+
 /// Resolves when the request is no longer the host's: its app's grant ended.
 async fn gone(place: &Place) {
     loop {
@@ -214,8 +225,14 @@ async fn wait_for_turn(
                 if let (true, Some(sender)) = (due, feedback) {
                     let fields =
                         json!({ "position": position, "estimated_wait_ms": estimated_wait_ms });
-                    if !send(sender, limits, format!(": oml-queue {fields}\n\n")).await {
-                        return Err(None);
+                    // An app that doesn't read must not keep this request, and those behind
+                    // it, from their turn: the feedback gets a moment, not `limits.write`.
+                    let line = Bytes::from(format!(": oml-queue {fields}\n\n"));
+                    match tokio::time::timeout(FEEDBACK_WAIT, sender.send(line)).await {
+                        Ok(true) => {}
+                        Ok(false) => return Err(None),
+                        // Not taken in time: this one is left out.
+                        Err(_) => {}
                     }
                     last_sent = Some((Instant::now(), position, estimated_wait_ms));
                 }
@@ -272,6 +289,9 @@ async fn pump(
 ) {
     let mut wait = limits.start;
     let end_by = tokio::time::Instant::now() + limits.whole;
+    // One for the whole answer: started anew for each chunk, it would never get to look.
+    let gone = gone(&place);
+    tokio::pin!(gone);
     loop {
         let next = tokio::select! {
             () = sender.closed() => return,
@@ -279,7 +299,7 @@ async fn pump(
                 backend.report("the answer took longer than the host allows");
                 return send_error(&sender, &limits, &unavailable("answer_too_long")).await;
             }
-            () = gone(&place) => {
+            () = &mut gone => {
                 return send_error(&sender, &limits, &revoked()).await;
             }
             next = tokio::time::timeout(wait, chunks.recv()) => next,
