@@ -101,11 +101,11 @@ JOB_KEY = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 JOB_FIELDS = {"capability", "model", "kind", "title", "segments", "output", "options"}
 JOB_KINDS = {"speech", "transcription", "chat", "image", "music"}
 JOB_EVENT_WAIT_S = 60.0
+WAKE_TOKEN = re.compile(r"^[A-Za-z0-9_-]{22,128}$")  # 05 §5.5: the form a host checks
+WAKE_MIN_GAP_S = 60.0  # 05 §5.5: at most one wake-up per grant per minute
 MESSAGE_FIELDS = {"role", "content", "name", "tool_calls", "tool_call_id"}
 ROLES = {"system", "developer", "user", "assistant", "tool"}
 EMBED_FIELDS = {"model", "input", "encoding_format", "dimensions"}
-WAKE_TOKEN = re.compile(r"^[A-Za-z0-9_-]{22,128}$")  # 05 §5.5: the form a host checks
-WAKE_MIN_GAP_S = 60.0  # 05 §5.5: at most one wake-up per grant per minute
 CONSENT_COOLDOWN_S = 24 * 3600  # 03 §3.4: no new widening for 24 hours after a refusal
 # Controls that set one host condition: path -> (State attribute, body field,
 # value on DELETE). DELETE returns to the stub's own state.
