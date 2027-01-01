@@ -31,6 +31,10 @@ NOT_COVERED = [
         "a host may resume an interrupted job without showing this state, and the stub keeps no jobs across a restart",
     ),
     ("spec/02 §2.6: cancelling a request by closing its stream stops the work", "not observable over the loopback binding"),
+    (
+        "spec/05 §5.5, §7.2.9: the wake hook (optional): address rules, fixed body, rate and delay, silence after the grant ends",
+        "not yet covered; needs a test-mode control that captures wake-ups instead of sending them",
+    ),
     ("spec/09: the compatibility profile (optional): listener, client keys, pairing with a code, Ollama subset", "not yet covered; see the checklist in spec/09 §9.9"),
 ]
 

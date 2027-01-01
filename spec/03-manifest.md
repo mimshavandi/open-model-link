@@ -98,10 +98,10 @@ Constraints narrow which models can serve a capability. Every constraint is OPTI
 - **The app can never use anything outside its manifest.** A host MUST check every request, not only at pairing:
   - a capability that is not in the grant (never asked for, or refused by the user), or a model id not bound to the capability, gives `outside_grant`. So does a `model` that is neither a model id bound to the grant nor a capability id of its manifest, whether or not the host has a model by that name, so that an app can't learn which models the host has outside its grant ([06-security-and-privacy.md](06-security-and-privacy.md));
   - a capability in the grant that has no model bound, or whose bound models were removed, gives `capability_missing` (§3.6).
-- **Narrowing is immediate.** A new manifest sent to `POST /oml/v0/grant/manifest` that **only removes capabilities**, and changes nothing else, takes effect at once. The host MAY tell the user.
-- **Everything else is widening and needs fresh consent:** a new capability, any change to a capability's `type`, `purpose` or constraints, and any change to `app.name`, `app.developer` or `purpose`. The host answers `202 Accepted` with a `pending_id`, and asks the user with the same screen as pairing ([01-pairing.md §1.4](01-pairing.md#14-the-approval-screen)), showing what changes. The grant's `pending_manifest` shows the state; unlike a pairing `pending_id`, this one is not polled on its own. Until the user approves, the old grant applies unchanged.
+- **Narrowing is immediate.** A new manifest sent to `POST /oml/v0/grant/manifest` that **only removes capabilities or `wake`**, and changes nothing else, takes effect at once. Removing `wake` turns the hook off and deletes the token (§3.7). The host MAY tell the user.
+- **Everything else is widening and needs fresh consent:** a new capability, any change to a capability's `type`, `purpose` or constraints, any change to `app.name`, `app.developer` or `purpose`, and adding `wake` or changing its URL (§3.7). The host answers `202 Accepted` with a `pending_id`, and asks the user with the same screen as pairing ([01-pairing.md §1.4](01-pairing.md#14-the-approval-screen)), showing what changes. The grant's `pending_manifest` shows the state; unlike a pairing `pending_id`, this one is not polled on its own. Until the user approves, the old grant applies unchanged.
 - **No prompt flooding.** A grant has at most one pending widening; a new one replaces it. After the user refuses a widening, the host MUST NOT ask again for 24 hours and answers `consent_required` with `retry_after_ms` in the meantime.
-- **The user can narrow a grant at any time** on the host: unbind a model, remove a capability or lower a limit. The app sees the change in `GET /oml/v0/grant` and in errors.
+- **The user can narrow a grant at any time** on the host: unbind a model, remove a capability, lower a limit or turn the wake hook off. The app sees the change in `GET /oml/v0/grant` and in errors.
 - **Removing a capability**, by the app or the user, cancels that capability's queued and running work and deletes what belongs to it, such as its cloned voices and job results.
 
 ## 3.5 Matching models to capabilities
@@ -133,3 +133,28 @@ When a capability is in the grant but no bound model can serve it, because none 
 - a short `message` the app can show, such as "Your computer has no text-to-speech model yet. Open the host on your computer to add one."
 
 The host MAY also show a notice in its own interface that an app is missing a capability. It MUST NOT start a download from that notice without the user choosing to.
+
+## 3.7 The wake hook
+
+An app that wants to be woken when its jobs end ([05-jobs-and-queue.md §5.5](05-jobs-and-queue.md#55-waking-an-app-optional)) adds `wake` to its manifest, with the URL of its developer's wake server:
+
+```json
+{
+  "oml": "0.1",
+  "app": { "name": "Pocket Notes", "developer": "Example Studio" },
+  "purpose": "Answers questions about your notes and drafts replies, using the models on your computer.",
+  "capabilities": [
+    {
+      "id": "assistant",
+      "type": "chat",
+      "required": true,
+      "purpose": "Answers questions and drafts text."
+    }
+  ],
+  "wake": { "url": "https://wake.example.com/oml" }
+}
+```
+
+- `wake.url` follows the rule for `app.url` (§3.1): an `https://` URL with a host name, an optional port, and no user name or spaces.
+- The approval screen shows the hook as its own line, off unless the person turns it on, in plain words: the app's developer will learn when something this app asked for has changed, and this computer's internet address ([01-pairing.md §1.4](01-pairing.md#14-the-approval-screen)). Left off, the grant has no wake hook, and the rest of the manifest is approved as usual.
+- A host that doesn't implement the hook doesn't show it, and the grant has none.

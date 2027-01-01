@@ -94,5 +94,9 @@
   "url-with-user-name.json": {
     "rule": "schema",
     "why": "app.url must not carry a user name"
+  },
+  "wake-url-not-https.json": {
+    "rule": "schema",
+    "why": "wake.url must be https"
   }
 }

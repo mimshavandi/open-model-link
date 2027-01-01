@@ -100,7 +100,7 @@ Open: should OML define a way for a host to wake an app (which on phones means t
 
 #### Decision (accepted, 2027-01-01)
 
-> This answer was accepted on 2027-01-01, after comments in issue #6. It changes no other chapter yet: in a follow-up, its rules move into [05-jobs-and-queue.md](05-jobs-and-queue.md), [03-manifest.md](03-manifest.md) and the schemas.
+> This answer was accepted on 2027-01-01, after comments in issue #6. Its rules are now in [05-jobs-and-queue.md §5.5](05-jobs-and-queue.md#55-waking-an-app-optional), [03-manifest.md §3.7](03-manifest.md#37-the-wake-hook), [01-pairing.md §1.4](01-pairing.md#14-the-approval-screen), [06-security-and-privacy.md](06-security-and-privacy.md), [07-conformance.md §7.2](07-conformance.md#72-requirements-that-are-easy-to-miss) and the schemas; where this section and those chapters differ, the chapters apply. The questions for comment below stay open.
 
 **Summary.** Option 2, as an optional **wake hook**, with less in the wake-up than the issue's leaning suggests: no job id and no status, only a token that tells the app's developer which device to wake. Option 1 stays valid for every host and app that don't implement it. Option 3 is not taken: OML needs no central service.
 

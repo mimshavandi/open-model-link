@@ -162,6 +162,26 @@ def test_spec_queue_example():
     assert_valid_component("QueueState", _find("05-jobs-and-queue.md", {"items", "host_state"}))
 
 
+def test_every_openapi_path_is_in_the_api_table():
+    """Every path in openapi.yaml is in the method and path table of spec/04-api.md §4.1."""
+    text = (SPEC_DIR / "04-api.md").read_text(encoding="utf-8")
+    table = text.split("| Method and path |", 1)[1].split("\n\n", 1)[0]
+    tokens = set(re.findall(r"(/[A-Za-z0-9_{}./-]+)", table))
+    prefixes = {t[: -len("/...")] for t in tokens if t.endswith("/...")}
+    missing = [
+        path
+        for path in openapi()["paths"]
+        if path not in tokens and not any(path.startswith(p + "/") for p in prefixes)
+    ]
+    assert missing == [], f"paths not in the spec/04-api.md §4.1 table: {missing}"
+
+
+def test_spec_wake_examples():
+    """spec/05-jobs-and-queue.md §5.5 examples match WakeToken and WakeUp."""
+    assert_valid_component("WakeToken", _find("05-jobs-and-queue.md", {"token"}))
+    assert_valid_component("WakeUp", _find("05-jobs-and-queue.md", {"oml_wake", "token"}))
+
+
 def test_spec_client_grant_example():
     """spec/09-compatibility-profile.md §9.5 example matches ClientGrant."""
     assert_valid_component("ClientGrant", _find("09-compatibility-profile.md", {"grant_id", "client"}))

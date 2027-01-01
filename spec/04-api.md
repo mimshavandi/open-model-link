@@ -9,6 +9,7 @@
 - Paths under `/v1/` follow the OpenAI API's shape, so developers can reuse what they know. Paths under `/oml/v0/` are OML's own.
 - **No silent ignoring.** A host MUST answer `unsupported_parameter` for a request field it does not support, rather than ignore it, except fields this document lists as "ignored". (A v0.1 placeholder; how optional fields are negotiated is open, [08-open-questions.md, Q4](08-open-questions.md#q4-versioning-and-capability-negotiation).)
   - This applies at every level of the objects this document defines, for example the items of `messages`, their content parts, `stream_options`, `response_format` and the items of `tools`. `param` gives the field's path, for example `messages[2].audio`.
+  - One field is answered otherwise: `options.wake` in a job, when the grant has no wake hook, including on a host that doesn't implement it, is `outside_grant` ([05-jobs-and-queue.md §5.5](05-jobs-and-queue.md#55-waking-an-app-optional)).
   - It does not apply inside JSON the app passes as data: the JSON Schemas in `tools[].function.parameters` and `response_format.json_schema`, and `metadata`.
   - A field whose value is `null` is treated as absent, so that an app can send back a message as an OpenAI-compatible client keeps it (for example with `"refusal": null`).
 - Every request is checked against the grant ([03-manifest.md §3.4](03-manifest.md#34-the-manifest-bounds-the-grant)) and passes through the host's queue ([05-jobs-and-queue.md](05-jobs-and-queue.md)).
@@ -19,6 +20,7 @@
 | `GET /oml/v0/host` | any | §4.3 |
 | `GET /oml/v0/grant` · `DELETE /oml/v0/grant` | any | [01-pairing.md §1.5–1.6](01-pairing.md#15-the-grant) |
 | `POST /oml/v0/grant/manifest` | any | [03-manifest.md §3.4](03-manifest.md#34-the-manifest-bounds-the-grant) |
+| `PUT /oml/v0/grant/wake` · `DELETE /oml/v0/grant/wake` | any (the wake hook, optional) | [05-jobs-and-queue.md §5.5](05-jobs-and-queue.md#55-waking-an-app-optional) |
 | `GET /oml/v0/capabilities` | any | §4.2 |
 | `GET /v1/models` | any | §4.2 |
 | `POST /v1/chat/completions` | `chat`, `vision` | §4.5 |

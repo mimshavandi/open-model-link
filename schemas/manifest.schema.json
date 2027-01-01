@@ -59,6 +59,22 @@
       "items": {
         "$ref": "#/$defs/capability"
       }
+    },
+    "wake": {
+      "type": "object",
+      "required": [
+        "url"
+      ],
+      "additionalProperties": false,
+      "description": "Optional wake hook: the URL of the app developer's wake server (spec/03-manifest.md \u00a73.7, spec/05-jobs-and-queue.md \u00a75.5).",
+      "properties": {
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https://[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)*(:[0-9]{1,5})?([/?#][^\\s]*)?$",
+          "maxLength": 512
+        }
+      }
     }
   },
   "$defs": {

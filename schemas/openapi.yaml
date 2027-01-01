@@ -136,6 +136,26 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorResponse' }
         default: { $ref: '#/components/responses/Error' }
+  /oml/v0/grant/wake:
+    put:
+      tags: [host]
+      operationId: setWakeToken
+      summary: Set or replace the app's wake token; needs the wake hook in the grant (spec/05-jobs-and-queue.md §5.5).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/WakeToken' }
+      responses:
+        '204': { description: Set. }
+        default: { $ref: '#/components/responses/Error' }
+    delete:
+      tags: [host]
+      operationId: deleteWakeToken
+      summary: Remove the app's wake token (spec/05-jobs-and-queue.md §5.5).
+      responses:
+        '204': { description: Removed. }
+        default: { $ref: '#/components/responses/Error' }
   /oml/v0/capabilities:
     get:
       tags: [host]
@@ -804,6 +824,27 @@ components:
             pending_id: { type: string }
             manifest_digest: { type: string, pattern: '^[0-9a-f]{64}$' }
             requested_at: { type: string, format: date-time }
+        wake:
+          type: [object, 'null']
+          description: The wake hook, when the person turned it on; null or absent otherwise (spec/05-jobs-and-queue.md §5.5).
+          required: [url, token_set]
+          properties:
+            url: { type: string }
+            token_set: { type: boolean, description: Whether the app has set a token. }
+    WakeToken:
+      type: object
+      required: [token]
+      properties:
+        token: { type: string, pattern: '^[A-Za-z0-9_-]{22,128}$', examples: ['wk_Qm9vdGgtc3RyZWV0LXRva2VuLWV4YW1wbGU'] }
+      additionalProperties: false
+    WakeUp:
+      type: object
+      description: The body a host sends to an app's wake server. Not a host endpoint (spec/05-jobs-and-queue.md §5.5).
+      required: [oml_wake, token]
+      properties:
+        oml_wake: { const: 1 }
+        token: { type: string, pattern: '^[A-Za-z0-9_-]{22,128}$' }
+      additionalProperties: false
     HostInfo:
       type: object
       required: [name, implementation, versions, profiles, job_result_retention_seconds, max_request_bytes]
@@ -1037,6 +1078,7 @@ components:
           type: object
           properties:
             background: { type: boolean }
+            wake: { type: boolean, description: Wake the app when the job ends or waits for approval (spec/05-jobs-and-queue.md §5.5). }
           additionalProperties: false
       additionalProperties: false
     Estimate:

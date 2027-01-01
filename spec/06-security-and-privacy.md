@@ -22,6 +22,7 @@
 | A thief with the user's unlocked phone | Use the paired app | Revoke the grant on the host; app keys stored device-only |
 | Prompt injection in content an app sends | Steer a model's output | The host runs no tools for an app and has none of the user's data in an app's context (§6.5) |
 | Another paired app | Learn about other apps or the host's user from timing or shared caches | Per-grant caches; coarse queue values allowed (§6.7) |
+| A paired app with the wake hook | Use the host to make requests to a URL it chose, such as a device on the person's network; learn when the host is busy | `https` only, no redirects, public addresses only, checked when connecting; a fixed body with no job details; delayed, joined and at most one a minute; off unless the person turns it on ([05-jobs-and-queue.md §5.5](05-jobs-and-queue.md#55-waking-an-app-optional)) |
 
 ## 6.3 Pairing
 
@@ -73,6 +74,7 @@ Voices are biometric-like data. In v0.1:
 - Neither role uses relays, outside address lookup or router port mapping unless the user chose them ([02-transport.md §2.5](02-transport.md#25-rules-on-outside-services-for-both-roles)).
 - No 0-RTT application data ([02-transport.md §2.1](02-transport.md#21-iroh-over-quic)).
 - **Tracking.** An endpoint id is a stable identifier. Apps SHOULD use a fresh key per host, so that hosts and relays can't link one install across hosts. A host's announcements carry its id on every network it joins; a host MAY leave announcements off on networks the user hasn't chosen ([02-transport.md §2.3](02-transport.md#23-finding-the-host)), and SHOULD let the user turn them off.
+- **Wake-ups.** A host with the wake hook on for a grant makes requests to the app's wake server, which learns the host's public address and roughly when the app's work changed state ([05-jobs-and-queue.md §5.5](05-jobs-and-queue.md#55-waking-an-app-optional)).
 - **Names.** The host's display name goes into offers and `GET /oml/v0/host`; hosts SHOULD let the user choose it rather than use the computer's name.
 
 ## 6.9 Reporting a vulnerability

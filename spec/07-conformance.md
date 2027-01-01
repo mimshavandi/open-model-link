@@ -11,7 +11,7 @@ An implementation claims one role (host or app) and one or more profiles.
 | **Core** (required) | Pairing ([01](01-pairing.md)) with offer, proof, check phrase, approval screen and grant; revocation; the transport ([02](02-transport.md)) including the same-network path with no relay or outside server; manifest checks on every request ([03](03-manifest.md)); `GET /oml/v0/host`, `/grant`, `/capabilities`, `/v1/models`, `/oml/v0/queue`; the error types in [04-api.md §4.9](04-api.md#49-errors); the security rules in [06](06-security-and-privacy.md); at least one capability type. | Pair with an offer scanned or pasted into the app; confirm the host with the user before connecting; show the check phrase only after the host's nonce arrives; keep its key device-only; follow the rules on outside services ([02-transport.md §2.5](02-transport.md#25-rules-on-outside-services-for-both-roles)); send no 0-RTT data; send a manifest; handle `capability_missing`, `outside_grant`, `consent_required`, `grant_revoked`, `rate_limited` and `queue_busy` with a message to the person. |
 | **Chat** | `chat` (and optionally `vision`, `embeddings`) per [04-api.md §4.5–4.6](04-api.md#45-chat-openai-compatible-subset), including streaming. | |
 | **Audio** | At least one of `speech-to-text`, `text-to-speech`, `voice-clone` per [04-api.md §4.7](04-api.md#47-audio). | |
-| **Jobs** | `long-render` per [05-jobs-and-queue.md](05-jobs-and-queue.md): segments saved before `done`, cancel, events, results with stated retention, estimates marked `measured` or `rough` (`null` when unknown), per-app limits. | Tolerate disconnects and fetch results later; handle `paused` states. |
+| **Jobs** | `long-render` per [05-jobs-and-queue.md](05-jobs-and-queue.md): segments saved before `done`, cancel, events, results with stated retention, estimates marked `measured` or `rough` (`null` when unknown), per-app limits. Optionally, the wake hook ([05-jobs-and-queue.md §5.5](05-jobs-and-queue.md#55-waking-an-app-optional)). | Tolerate disconnects and fetch results later; handle `paused` states. |
 | **Media** | `image` and/or `music`. | |
 | **Compatibility** (optional) | A plain HTTP listener for existing programs, with client keys issued on the host, listed and revocable, per [09-compatibility-profile.md](09-compatibility-profile.md). | – (clients are existing programs, not apps) |
 
@@ -28,7 +28,8 @@ A conforming host:
 5. when the request sent `OML-Max-Wait`, answers `queue_busy` at once if its wait estimate exceeds it, or if it has no estimate and the work would not start at once;
 6. sends `null`, not a made-up number, when it has no wait estimate;
 7. deletes an app's results and voices when its grant ends;
-8. keeps the user's own data out of every app's reach.
+8. keeps the user's own data out of every app's reach;
+9. if it implements the wake hook, sends wake-ups only to public addresses over `https` without following redirects, with the fixed body and nothing more, and sends none after the grant ends or the hook is turned off ([05-jobs-and-queue.md §5.5](05-jobs-and-queue.md#55-waking-an-app-optional)).
 
 ## 7.3 Test suite
 
@@ -37,7 +38,7 @@ A first version of a conformance test suite is in [conformance/](../conformance/
 - manifests against the schema and the rules in [03-manifest.md §3.1](03-manifest.md#31-what-the-manifest-is) that the schema can't express, and that [schemas/openapi.yaml](../schemas/openapi.yaml) and the JSON examples in this specification agree;
 - part of the Core and Chat profiles against a running host: the read endpoints, the error shape and types of [04-api.md §4.9](04-api.md#49-errors), grant checks, revocation, chat completions with streaming, embeddings, and requirements 4, 5 and 6 of §7.2.
 
-The suite reaches the host through a loopback test binding that a host offers only in an explicit test mode. That binding is not part of the protocol. So pairing, the check phrase, the transport, relays and the user interface are not tested, nor are requirements 1, 2, 3, 7 and 8 of §7.2, nor the Audio, Jobs and Media profiles beyond a few checks. Those remain self-declared. The suite's README lists what it covers, section by section.
+The suite reaches the host through a loopback test binding that a host offers only in an explicit test mode. That binding is not part of the protocol. So pairing, the check phrase, the transport, relays and the user interface are not tested, nor are requirements 1, 2, 3, 7, 8 and 9 of §7.2, nor the Audio, Jobs and Media profiles beyond a few checks. Those remain self-declared. The suite's README lists what it covers, section by section.
 
 **Time bounds.** A test can't check a requirement with no bound. So a conformance run reads "at once" ([00-overview.md §0.6](00-overview.md#06-requirement-words)) as:
 
