@@ -5,10 +5,10 @@ A host never sends a wake-up to a wake server in a test run: the optional
 refused to send, in place of sending. Without that control, only the token
 endpoints and the grant are checked.
 
-Uses the fixture's `wake`, `wake-ask`, `wake-off`, `wake-listen`, `wake-end`
-and `wake-local` roles, each with the hook on. Their wake servers are address
-literals (2.0.0.1 is public but unused; 127.0.0.1 is loopback), so a run
-needs no name lookup. These tests change the grants for the rest of the run
+Uses the fixture's `wake`, `wake-ask`, `wake-off`, `wake-listen`, `wake-end`,
+`wake-local` and `wake-name` roles, each with the hook on. Their wake servers
+are address literals (2.0.0.1 is public but unused; 127.0.0.1 is loopback),
+except `wake-name`'s, `localhost`, which resolves without a network lookup. These tests change the grants for the rest of the run
 (restart the host before running the suite again).
 
 Provisional: a host MAY delay a wake-up by up to 5 minutes, and a check that
@@ -135,6 +135,17 @@ def _assert_wake_option_refused(client, g) -> None:
     assert_error(r, "outside_grant", param="options.wake")
 
 
+@pytest.mark.parametrize("role", ["primary", "other"])
+def test_without_the_hook_put_and_delete_are_outside_grant(grant_fixture, client_for, role):
+    """§5.5: the same for any grant without the hook, not only one with jobs."""
+    _, client = _role(grant_fixture, client_for, role)
+    r = client.call("PUT", WAKE, {"token": TOKEN})
+    if r.status in (404, 405):
+        pytest.skip(f"host does not serve {WAKE} (the wake hook is optional, 05 §5.5)")
+    assert_error(r, "outside_grant", param="wake")
+    assert_error(client.call("DELETE", WAKE), "outside_grant", param="wake")
+
+
 @pytest.mark.parametrize(
     "token",
     ["short", "x" * 129, "has space in it 0123456789", "wk_ünïcode_0123456789abc", 12345678901234567890123],
@@ -232,7 +243,9 @@ def test_nothing_after_the_hook_is_turned_off(grant_fixture, client_for, wake_up
         pytest.skip("host does not serve POST /oml/v0/grant/manifest (03 §3.4)")
     assert r.status == 200, f"03 §3.4: removing `wake` narrows and applies at once, got {r.describe()}"
     assert _grant(client).get("wake") is None, "the hook is off, so the grant has no `wake`"
+    assert g.app_id not in wake_ups.tokens_held(), "§5.5: the host deletes the token when the hook is turned off"
     assert_error(client.call("PUT", WAKE, {"token": TOKEN}), "outside_grant", param="wake")
+    assert_error(client.call("DELETE", WAKE), "outside_grant", param="wake")
     _assert_wake_option_refused(client, g)
     assert _settled(wake_ups, g.app_id) == [], "§5.5: nothing is sent after the hook is turned off"
 
@@ -243,6 +256,7 @@ def test_nothing_after_the_grant_ends(grant_fixture, client_for, controls, wake_
         pytest.skip("host offers no revoke or job-hold test-mode control")
     g, client = _role(grant_fixture, client_for, "wake-end")
     _put_token(client)
+    assert g.app_id in wake_ups.tokens_held(), "after PUT, the wake-ups control lists the app's token as held"
     controls.hold_jobs()
     try:
         _job(client, g, wake=True)
@@ -250,6 +264,7 @@ def test_nothing_after_the_grant_ends(grant_fixture, client_for, controls, wake_
     finally:
         controls.release_jobs()
     assert_error(client.get("/oml/v0/grant"), "grant_revoked")
+    assert g.app_id not in wake_ups.tokens_held(), "§5.5: the host deletes the token when the grant ends"
     assert _settled(controls, g.app_id) == [], "§5.5: nothing is sent after the grant ends"
 
 
@@ -265,3 +280,32 @@ def test_a_wake_server_at_a_non_public_address_is_refused(grant_fixture, client_
     got = _wait_for_wake_ups(wake_ups, g.app_id)
     assert got, "expected the host to record a refused wake-up"
     assert all("body" not in w and w.get("refused") for w in got), f"§5.5: not sent to {g.manifest['wake']['url']}: {got}"
+
+
+def test_a_wake_server_named_with_a_non_public_address_is_refused(grant_fixture, client_for, wake_ups):
+    """§5.5: the host resolves the URL's name itself; `localhost` is loopback, so refused."""
+    g, client = _role(grant_fixture, client_for, "wake-name")
+    _put_token(client)
+    job = _job(client, g, wake=True)
+    _wait_ended(client, job["id"])
+    got = _wait_for_wake_ups(wake_ups, g.app_id)
+    assert got, "expected the host to record a refused wake-up"
+    assert all("body" not in w and w.get("refused") for w in got), f"§5.5: not sent to {g.manifest['wake']['url']}: {got}"
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["http://2.0.0.1/oml-wake", "https://user@2.0.0.1/oml-wake", "https://2.0.0.1/has space", "wake.example/oml"],
+    ids=["http", "user-name", "space", "no-scheme"],
+)
+def test_a_wake_url_other_than_https_is_manifest_invalid(grant_fixture, client_for, url):
+    """03 §3.7: wake.url is an https:// URL with a host name and no user name or spaces;
+    a manifest update with another is manifest_invalid, and changes nothing."""
+    g, client = _role(grant_fixture, client_for, "wake-name")
+    changed = copy.deepcopy(g.manifest)
+    changed["wake"] = {"url": url}
+    r = client.post("/oml/v0/grant/manifest", changed)
+    if r.status in (404, 405):
+        pytest.skip("host does not serve POST /oml/v0/grant/manifest (03 §3.4)")
+    assert_error(r, "manifest_invalid")
+    assert _grant(client)["wake"]["url"] == g.manifest["wake"]["url"], "a refused manifest changes nothing"

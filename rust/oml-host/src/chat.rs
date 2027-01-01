@@ -861,6 +861,7 @@ impl Chunks {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host::{GrantCapability, Limits};
 
     #[test]
     fn features_list_the_optional_fields_the_checks_accept() {
@@ -875,7 +876,6 @@ mod tests {
         assert_eq!(chat.len(), CHAT_FIELDS.len() - 5);
         assert_eq!(embeddings, ["encoding_format", "dimensions"]);
     }
-    use crate::host::{GrantCapability, Limits};
 
     fn grant() -> Grant {
         let capability = |id: &str, kind: &str, models: &[&str]| GrantCapability {
