@@ -1,6 +1,6 @@
 # 8. Open questions
 
-> **Status: v0.1 draft.** These are listed, not decided. Where another file touches one of them, it states the v0.1 behaviour as a placeholder and points here. Each question has its own issue for comments, linked below.
+> **Status: v0.1 draft.** These are listed, not decided, except where a question's own section gives an accepted answer. Where another file touches one of them, it states the v0.1 behaviour as a placeholder and points here. Each question has its own issue for comments, linked below.
 
 ## Protocol-level questions
 
@@ -41,6 +41,52 @@ Discussion: [issue #6](https://github.com/mimshavandi/open-model-link/issues/6).
 A phone app is often not running when a long job finishes. v0.1 has no push: the app polls or listens while connected ([05-jobs-and-queue.md §5.2.4](05-jobs-and-queue.md#524-results-and-retention)).
 
 Open: should OML define a way for a host to wake an app (which on phones means the platform's push services and a sender that holds the app's push credentials), and what may such a wake-up contain?
+
+#### Decision (accepted, 2027-01-01)
+
+> This answer was accepted on 2027-01-01, after comments in issue #6. It changes no other chapter yet: in a follow-up, its rules move into [05-jobs-and-queue.md](05-jobs-and-queue.md), [03-manifest.md](03-manifest.md) and the schemas.
+
+**Summary.** Option 2, as an optional **wake hook**, with less in the wake-up than the issue's leaning suggests: no job id and no status, only a token that tells the app's developer which device to wake. Option 1 stays valid for every host and app that don't implement it. Option 3 is not taken: OML needs no central service.
+
+**1. Who is involved.** The host never talks to a phone platform's push service. The app's developer runs a small **wake server** that holds the app's push credentials. The host sends it a request; the wake server sends a silent push; the app wakes, connects to the host as usual and reads its jobs.
+
+**2. What a wake-up contains.** Only:
+
+```json
+{ "oml_wake": 1, "token": "wk_Qm9vdGgtc3RyZWV0LXRva2VuLWV4YW1wbGU" }
+```
+
+- `token` is chosen by the app, at least 128 random bits, unique to this grant. It lets the wake server find the device. It says nothing about the host or the person.
+- **No job id, no status, no title, no counts, no content.** The app learns everything from the host once connected (`GET /oml/v0/jobs`). A job id or a status would tell the developer's server nothing it needs and something about the person's use.
+
+**3. Setting it up.**
+
+- The manifest declares the wake hook as a request, with the wake server's URL. The approval screen shows it as its own line, off unless the person turns it on, with plain words: the app's developer will learn when something this app asked for has changed, and this computer's internet address.
+- Once granted, the app sets or replaces its token with `PUT /oml/v0/grant/wake` (`{ "token": "…" }`) and removes it with `DELETE`. Changing the URL needs a manifest update the person approves ([03-manifest.md §3.4](03-manifest.md#34-the-manifest-bounds-the-grant)).
+- A job asks for a wake-up with `options.wake: true`. Without it, nothing is sent for that job.
+
+**4. When the host sends one.** When a job that asked for it ends (`completed`, `failed` or `cancelled`), or moves to `paused` with `awaiting_approval`. Never while the app is connected and listening to the job's events. A host:
+
+- MAY delay a wake-up by up to 5 minutes and SHOULD join wake-ups for the same grant that fall in that time into one, so that the timing reveals less about when the host is busy;
+- MUST send at most one wake-up per grant per minute;
+- sends nothing after the grant is revoked or ended, and deletes the token then.
+
+**5. Sending it safely.** The host makes a request to a URL an app supplied, so it is treated like any request to an outside address:
+
+- `https` only, with the certificate checked; no redirects followed;
+- the URL's host MUST resolve only to public addresses: never loopback, private, unique local, link-local or the host's own addresses, checked at connect time, so that the hook can't be used to reach devices on the person's network;
+- a fixed body (above), a short timeout, at most 3 attempts with backoff, and the response body ignored;
+- through the same proxy the host uses for its other outbound requests, if the person set one.
+
+**6. What it costs privacy.** The developer's server learns the host's public address and roughly when work for the app changed state. It never learns what the work was. This is why the hook is optional, off by default, shown on the approval screen, and delayed and joined as above.
+
+**7. What else changes.** A `wake` field in the manifest and the `Grant` schema; `options.wake` in job creation; the `PUT` and `DELETE` on `/oml/v0/grant/wake`; a threat row in [06-security-and-privacy.md](06-security-and-privacy.md) (requests to app-supplied URLs); and conformance checks for the address rules, the body, and silence after revocation (with a test-mode control that captures wake-ups instead of sending them).
+
+**Questions for comment.**
+
+- Is a wake-up with no job id useful enough for apps, or do they need the job id to show a useful notice before connecting?
+- Should a host offer to send wake-ups through its relay ([Q1](#q1-finding-a-relay-away-from-home)), so the wake server doesn't learn the host's address?
+- Is 5 minutes the right limit for the delay?
 
 ### Q6. Verifying who made an app
 
