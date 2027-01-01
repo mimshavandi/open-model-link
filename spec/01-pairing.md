@@ -83,7 +83,8 @@ The host MUST show, before the user approves:
 - each capability in the manifest, with the app's stated purpose, its constraints, and whether the app marked it required;
 - for each capability, **only the host's models that meet its constraints** ([03-manifest.md §3.5](03-manifest.md#35-matching-models-to-capabilities)), with their fit on this machine;
 - the per-app limits the host will apply ([05-jobs-and-queue.md §5.4](05-jobs-and-queue.md#54-per-app-limits)), which the user can change;
-- whether any approved model runs somewhere other than this computer ([03-manifest.md §3.3](03-manifest.md#33-constraints)).
+- whether any approved model runs somewhere other than this computer ([03-manifest.md §3.3](03-manifest.md#33-constraints));
+- if the manifest asks for the wake hook and the host implements it, the hook as its own line, off unless the user turns it on ([03-manifest.md §3.7](03-manifest.md#37-the-wake-hook)).
 
 The user MAY approve only some capabilities. A capability the user refuses is not in the grant. A capability the user approves but for which no model matches is in the grant with no bound model ([03-manifest.md §3.6](03-manifest.md#36-a-missing-capability)).
 

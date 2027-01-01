@@ -197,13 +197,13 @@ Profiles and requirements from [spec/07-conformance.md](../spec/07-conformance.m
 
 | What | Spec |
 |---|---|
-| Valid and invalid manifest fixtures against `manifest.schema.json` | 03 §3.1–3.3 |
+| Valid and invalid manifest fixtures against `manifest.schema.json` | 03 §3.1–3.3, §3.7 |
 | Rules the schema can't express: duplicate capability ids; `long-render` `for` naming a missing id or another `long-render`; a `required` capability of an unknown type; I-JSON (duplicate member names, lone surrogates, integers beyond 2^53−1) | 03 §3.1–3.2, 01 §1.3 |
 | The manifest example in the spec passes every check | 03 §3.1 |
 | Pairing test vectors ([fixtures/vectors/pairing.json](fixtures/vectors/pairing.json)) recomputed from their inputs: the JCS form, `manifest_digest`, the proof and the check phrase; valid offers parsed to their fields and invalid ones refused | 01 §1.2, §1.3, §1.5 |
 | `openapi.yaml` parses as OpenAPI 3.1; component schemas are valid JSON Schema 2020-12; every `$ref` resolves; every operation has an `operationId` and an error response | 04 |
 | Schema examples in `openapi.yaml` validate | – |
-| JSON examples in the spec text match the schemas: capabilities (04 §4.2), error (04 §4.9), job request (05 §5.2.1), job (05 §5.2.2), queue (05 §5.3), client grant and pairing with a code (09 §9.4.2, §9.5) | 04, 05, 09 |
+| JSON examples in the spec text match the schemas: capabilities (04 §4.2), error (04 §4.9), job request (05 §5.2.1), job (05 §5.2.2), queue (05 §5.3), wake token and wake-up (05 §5.5), client grant and pairing with a code (09 §9.4.2, §9.5) | 04, 05, 09 |
 | `ErrorBody.type` lists exactly the error types of the §4.9 table | 04 §4.9 |
 
 ### Host checks (`tests/host/`)
@@ -272,6 +272,7 @@ Each item below is also listed as a skipped test in `tests/test_not_covered.py`.
 | `paused_reason` `host_offline_resumed` (05 §5.2.2) | A host may resume an interrupted job without showing this state, so no test can require it; the stub keeps no jobs across a restart. |
 | Cancelling by closing the stream (02 §2.6) | Not observable over the loopback binding. |
 | The compatibility profile, optional (09) | Not yet covered; 09 §9.9 lists the checks. |
+| The wake hook, optional (05 §5.5), 07 §7.2.9: address rules, the fixed body, rate and delay, silence after the grant ends | Not yet covered: needs a test-mode control that captures wake-ups instead of sending them. |
 
 ## Spec questions found
 

@@ -162,6 +162,12 @@ def test_spec_queue_example():
     assert_valid_component("QueueState", _find("05-jobs-and-queue.md", {"items", "host_state"}))
 
 
+def test_spec_wake_examples():
+    """spec/05-jobs-and-queue.md §5.5 examples match WakeToken and WakeUp."""
+    assert_valid_component("WakeToken", _find("05-jobs-and-queue.md", {"token"}))
+    assert_valid_component("WakeUp", _find("05-jobs-and-queue.md", {"oml_wake", "token"}))
+
+
 def test_spec_client_grant_example():
     """spec/09-compatibility-profile.md §9.5 example matches ClientGrant."""
     assert_valid_component("ClientGrant", _find("09-compatibility-profile.md", {"grant_id", "client"}))

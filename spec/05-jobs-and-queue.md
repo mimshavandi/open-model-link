@@ -41,6 +41,7 @@ A **job** is work too long to hold one request open for: a full audiobook chapte
 - `kind` is `speech`, `transcription`, `chat`, `image` or `music`. Each segment's `input` takes the same fields as the matching single request ([04-api.md](04-api.md)), without `model` and `stream`.
 - `key` is the app's own id for the segment, unique in the job: 1 to 128 characters from `A-Z a-z 0-9 . _ -`, so it can be used in a URL path as is. It lets the app match results to its own source, and re-render one part by sending a new job with only the changed segments.
 - `options.background: true` asks the host to run the job while no app is connected, if the grant's `long-render` allows `background`; if it doesn't, the job is `outside_grant`, with `param` `options.background`. It doesn't let a job start sooner than the grant's `long_jobs_window` allows: where the person chooses for each job (`ask`, §5.4), a background job waits for their answer like any other.
+- `options.wake: true` asks the host to wake the app when the job ends or waits for the person's approval (§5.5). It needs the wake hook in the grant; without it, the job is `outside_grant`, with `param` `options.wake`. Without `options.wake`, no wake-up is sent for the job.
 - The host answers `202 Accepted` with the job (§5.2.2). A host MUST check the whole job against the grant and limits before accepting it, and MUST reject it at once rather than fail it later for a reason it could already see.
 
 ### 5.2.2 Job and segment states
@@ -88,7 +89,7 @@ Segments are `queued`, `running`, `done`, `failed` (with an error) or `skipped` 
 - Only a `done` segment has a result. For a segment in any other state, or a `key` the job doesn't have, the host answers `job_not_found`. The job (§5.2.2) tells the app why there is no result.
 - `DELETE /oml/v0/jobs/{id}` cancels the job if needed and deletes its results.
 - A host keeps results for **at least the retention period it states** in `GET /oml/v0/host` (`job_result_retention_seconds`), which MUST be at least 24 hours, counted from when the job ends. After that it MAY delete them.
-- How a host wakes an app when a job finishes, when the app isn't connected, is open ([08-open-questions.md, Q5](08-open-questions.md#q5-telling-an-app-that-a-job-has-finished)). In v0.1 the app polls or listens to events while connected.
+- An app learns that a job has ended by listening to its events while connected, by polling, or, if it has the wake hook, from a wake-up (§5.5).
 
 ## 5.3 Queue feedback
 
@@ -129,3 +130,45 @@ The grant (`GET /oml/v0/grant`) shows the current values. Exceeding a limit give
 - `requests_per_minute` or `max_concurrent_requests`: `rate_limited`, with `oml.limit` naming the limit and `retry_after_ms` where known;
 - `max_queued_jobs`: `queue_full`, with `retry_after_ms` where known;
 - `max_job_segments` or `max_job_hours`: `outside_grant`, with `oml.limit` naming the limit and `param` `segments`, for either limit. A job over these limits can never run as it is, so a later retry doesn't help: the app must make the job smaller, or ask its user to change the limit.
+
+## 5.5 Waking an app (optional)
+
+A phone app is often not running when a long job ends. The **wake hook** lets a host tell it, without the host ever talking to a phone platform's push service. It is optional for hosts and apps; an app without it polls or listens while connected (§5.2.4).
+
+**Who is involved.** The app's developer runs a **wake server** that holds the app's push credentials. The host sends the wake server a request; the wake server sends the device a silent push; the app wakes, connects to the host as usual and reads its jobs (`GET /oml/v0/jobs`). OML needs no central service.
+
+**Setting it up.**
+
+- The app asks for the hook in its manifest, with the wake server's URL ([03-manifest.md §3.7](03-manifest.md#37-the-wake-hook)). The person turns it on or leaves it off at approval; it is off unless they turn it on. The grant's `wake` shows whether it is on.
+- Once it is on, the app sets or replaces its token with `PUT /oml/v0/grant/wake`:
+
+  ```json
+  { "token": "wk_Qm9vdGgtc3RyZWV0LXRva2VuLWV4YW1wbGU" }
+  ```
+
+  and removes it with `DELETE /oml/v0/grant/wake`. Both answer `204`. Without the hook in the grant, both are `outside_grant`, with `param` `wake`.
+- The token is chosen by the app: at least 128 random bits, unique to this grant, 22 to 128 characters from `A-Z a-z 0-9 _ -`. It lets the wake server find the device, and says nothing about the host or the person. A token that breaks these rules is `invalid_request`.
+- A job asks for a wake-up with `options.wake: true` (§5.2.1). Until the app has set a token, nothing is sent.
+
+**What a wake-up contains.** The host sends `POST` to the wake server's URL with exactly this body, `Content-Type: application/json`:
+
+```json
+{ "oml_wake": 1, "token": "wk_Qm9vdGgtc3RyZWV0LXRva2VuLWV4YW1wbGU" }
+```
+
+No job id, no status, no title, no counts and no content. The app learns everything from the host once connected.
+
+**When a host sends one.** When a job that asked for it ends (`completed`, `failed` or `cancelled`), or moves to `paused` with `paused_reason` `awaiting_approval` (§5.4). Never while the app is connected and listening to that job's events. A host:
+
+- MAY delay a wake-up by up to 5 minutes, and SHOULD join wake-ups for the same grant that fall in that time into one, so that the timing reveals less about when the host is busy;
+- MUST send at most one wake-up per grant per minute;
+- MUST send nothing after the grant is revoked or ended, or after the person turns the hook off, and MUST delete the token then.
+
+**Sending it safely.** The request goes to a URL an app supplied, so a host treats it like any request to an outside address:
+
+- `https` only, with the certificate checked; no redirects followed;
+- the URL's host MUST resolve only to public addresses, never to loopback, private, unique local or link-local addresses or the host's own, checked when connecting, so that the hook can't be used to reach devices on the person's network;
+- the fixed body above, a short timeout, at most 3 attempts with backoff, and the response body ignored;
+- through the same proxy the host uses for its other outbound requests, if the person set one.
+
+**What it costs privacy.** The wake server learns the host's public address and roughly when work for the app changed state, never what the work was ([06-security-and-privacy.md §6.8](06-security-and-privacy.md#68-network-exposure-and-tracking)). That is why the hook is optional, off by default, shown at approval, and delayed and joined as above.
