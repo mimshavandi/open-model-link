@@ -24,7 +24,6 @@ NOT_COVERED = [
     ("§7.2.3 shows only matching models at pairing, never too_large", UI),
     ("§7.2.7 deletes an app's results and voices when its grant ends", "needs Audio or Jobs checks; not yet covered"),
     ("§7.2.8 keeps the user's own data out of every app's reach", "host internals; only partly observable"),
-    ("spec/04 §4.3: a host's features list only what it accepts, and it accepts what they list", "not yet covered"),
     ("spec/02 §2.1, spec/04 §4.10: ALPN offers most preferred first; no common identifier fails before any request", TRANSPORT),
     ("spec/05 §5.2.1: options.background runs a job while no app is connected", TRANSPORT),
     ("spec/05 §5.2.1: job kinds other than chat", "belong to the Audio and Media profiles, not yet covered"),

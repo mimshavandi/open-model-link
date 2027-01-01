@@ -574,6 +574,8 @@ fn the_core_endpoints_answer_for_the_grant() {
         (&info["name"], &info["versions"], &info["profiles"]),
         (&json!("Test Host"), &json!(["0.1"]), &json!(["core"]))
     );
+    // A host that serves no chat lists no features (04 §4.3).
+    assert_eq!(info["features"], json!({}));
 
     let grant = body(&get("/oml/v0/grant?x=1"));
     assert_eq!(grant["app_id"], json!(APP.to_string()));
