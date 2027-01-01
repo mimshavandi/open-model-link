@@ -136,6 +136,8 @@ The grants have fixed roles; the first four are required:
 | `rate-concurrent` (optional) | A chat capability with a bound model. Limits: `max_concurrent_requests` `1`. | `rate_limited` for `max_concurrent_requests` (05 §5.4). |
 | `manifest` (optional) | Two chat capabilities with bound models, not named by a `long-render`. | Narrowing and widening (03 §3.4). The tests change this grant. |
 | `manifest-refuse` (optional) | A chat capability with a bound model. | A refused widening (03 §3.4). The test leaves this grant unable to widen for 24 hours. |
+| `wake`, `wake-ask`, `wake-off`, `wake-listen`, `wake-end` (optional) | The same as `jobs` (`wake-ask`: as `jobs-ask`), with `wake` in the manifest and `"wake": true` on the grant: the person turned the hook on. The wake server's URL is a public address literal that the host never reaches in test mode. | The wake hook (05 §5.5). Each test uses its own role, as the one-a-minute limit and ending a grant would affect the others. `wake-end` is revoked. |
+| `wake-local` (optional) | The same, with a wake server at a loopback address. | A wake server at a non-public address is refused (05 §5.5). |
 
 To test another host, copy `fixtures/grants.json`, replace the model ids (`echo-1`, `echo-2`, `echo-embed-1`) with models your host has, and drop the `embed` capability if it has no embeddings model. The app ids are made up; they are not real keys. The suite refuses a fixture that breaks these rules, and says why.
 
@@ -160,6 +162,7 @@ Some states can't be reached through the protocol: a busy queue, the user acting
 | `POST /oml-test/v0/job-window` with `{"open": false}` | `204`. Act as if every `idle_only` and daily window of every grant is closed now (`true`: open now): the host is not idle and its clock is outside the windows, or the reverse (05 §5.4). `DELETE` returns to the host's real idle state and clock. Listed as `job-window`. |
 | `POST /oml-test/v0/power` with `{"on_battery": true}` | `204`. Act as if the host runs on battery power (`false`: on mains) (05 §5.4 `run_on_battery`). `DELETE` returns to its real power state. Listed as `power`. |
 | `POST /oml-test/v0/host-busy` with `{"busy": true}` | `204`. The host is busy with its own work and pauses long jobs for it (`paused_reason` `host_busy`, 05 §5.2.2) until `false` or `DELETE`. Listed as `host-busy`. |
+| `GET /oml-test/v0/wake-ups` | `200` with `{"wake_ups": [{"app_id": "…", "url": "…", "body": {…}}]}`: each wake-up the host would have sent since the start, with its body, in place of sending it (05 §5.5). One it refused to send has `"refused": "<reason>"` and no body. Listed as `wake-ups`. `DELETE` empties the list (`204`). |
 | `POST /oml-test/v0/manifest-consent` with `{"app_id": "<64 hex>", "choice": "approve"}` (`refuse`) | `204`. Act as the user answering that app's pending widening (03 §3.4). On approve, the user binds models as the host's approval screen would. `404` if nothing is pending. Listed as `manifest-consent`. |
 
 Revocation is tested in two ways: `revoke-self` ends its own grant with `DELETE /oml/v0/grant`, which is part of the protocol and needs no control; `revoke-user` is revoked through the `revoke` control.
@@ -254,6 +257,7 @@ Profiles and requirements from [spec/07-conformance.md](../spec/07-conformance.m
 | A closed `idle_only` or daily window: the job is `paused`/`scheduled`, not started, and runs once the window opens; an `any_time` job isn't held | Jobs | 05 §5.2.2, §5.4 | Covered with the `jobs-idle` and `jobs-window` roles and `job-window` |
 | On battery with `run_on_battery` `false`: a new job is `paused`/`on_battery`, and a job under way starts no further segment; both run on mains; a job with `run_on_battery` `true` runs on battery | Jobs | 05 §5.2.2, §5.4 | Covered with the `jobs-battery` role and `power`; the job under way needs `job-hold` |
 | `paused`/`host_busy` while the host pauses long jobs for its own work | Jobs | 05 §5.2.2 | Covered with `host-busy` |
+| The wake hook, optional: the token's form, `204` for `PUT` and `DELETE`, `outside_grant` without the hook (also for `options.wake`), `wake.token_set` in the grant; the fixed body to the manifest's URL when a job ends or waits for approval, nothing before a token is set, at most one a minute, none while the app reads the job's events, after the hook is turned off or after the grant ends; a wake server at a loopback address refused | Jobs | 05 §5.5, 03 §3.4 | Covered with the `wake` roles; what is sent needs `wake-ups`. Checks that nothing was sent wait 3 seconds, so a host that delays a wake-up (allowed up to 5 minutes) passes them without showing it |
 | Audio and Media | Audio, Media | 04 §4.7–4.8 | Skeletons, skipped: not yet covered |
 
 ### Not covered (self-declared)
@@ -276,7 +280,6 @@ Each item below is also listed as a skipped test in `tests/test_not_covered.py`.
 | Cancelling by closing the stream (02 §2.6) | Not observable over the loopback binding. |
 | ALPN: identifiers offered most preferred first; no identifier in common fails before any request (02 §2.1, 04 §4.10) | Needs the real transport. |
 | The compatibility profile, optional (09) | Not yet covered; 09 §9.9 lists the checks. |
-| The wake hook, optional (05 §5.5), 07 §7.2.9: address rules, the fixed body, rate and delay, silence after the grant ends | Not yet covered: needs a test-mode control that captures wake-ups instead of sending them. |
 
 ## Spec questions found
 

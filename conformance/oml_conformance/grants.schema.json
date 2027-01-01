@@ -14,7 +14,7 @@
       "required": ["primary", "other", "revoke-self", "revoke-user"],
       "additionalProperties": false,
       "patternProperties": {
-        "^(primary|other|revoke-self|revoke-user|jobs|jobs-ask|jobs-idle|jobs-window|jobs-battery|rate-minute|rate-concurrent|manifest|manifest-refuse)$": { "$ref": "#/$defs/grant" }
+        "^(primary|other|revoke-self|revoke-user|jobs|jobs-ask|jobs-idle|jobs-window|jobs-battery|rate-minute|rate-concurrent|manifest|manifest-refuse|wake|wake-ask|wake-off|wake-end|wake-listen|wake-local)$": { "$ref": "#/$defs/grant" }
       }
     },
     "no_grant_app_id": {
@@ -30,6 +30,7 @@
       "additionalProperties": false,
       "properties": {
         "app_id": { "$ref": "#/$defs/endpointId" },
+        "wake": { "type": "boolean", "description": "The person turned the wake hook on at approval (spec/05-jobs-and-queue.md §5.5). Only with a manifest that has wake." },
         "manifest": {
           "type": "object",
           "description": "The manifest the user approved. Checked against schemas/manifest.schema.json separately."
