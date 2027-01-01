@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/mimshavandi/open-model-link/main/schemas/manifest.schema.json",
   "title": "Open Model Link app manifest (v0.1 draft)",
-  "description": "What an app declares it needs from a host. See spec/03-manifest.md. Hosts also enforce rules this schema can't express: unique capability ids, and long-render 'for' ids that exist (spec/03-manifest.md \u00a73.1).",
+  "description": "What an app declares it needs from a host. See spec/03-manifest.md. Hosts also enforce rules this schema can't express: unique capability ids, and long-render 'for' ids that exist (spec/03-manifest.md \u00a73.1). Unknown top-level members, and x- members of app and of a capability, are allowed and ignored; they never grant anything (spec/03-manifest.md \u00a73.1).",
   "type": "object",
   "required": [
     "oml",
@@ -10,11 +10,10 @@
     "purpose",
     "capabilities"
   ],
-  "additionalProperties": false,
   "properties": {
     "oml": {
       "const": "0.1",
-      "description": "Draft version of the manifest format."
+      "description": "The oldest version of this specification the manifest needs: 0.1 exactly for this draft; from 1.0 the oldest minor version, for example 1.2 (spec/03-manifest.md \u00a73.1, spec/04-api.md \u00a74.10)."
     },
     "app": {
       "type": "object",
@@ -22,6 +21,9 @@
         "name"
       ],
       "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
       "properties": {
         "name": {
           "type": "string",
@@ -128,6 +130,9 @@
         }
       },
       "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
       "allOf": [
         {
           "if": {

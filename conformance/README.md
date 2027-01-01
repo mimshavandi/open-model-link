@@ -206,6 +206,7 @@ Profiles and requirements from [spec/07-conformance.md](../spec/07-conformance.m
 | Schema examples in `openapi.yaml` validate | – |
 | JSON examples in the spec text match the schemas: capabilities (04 §4.2), error (04 §4.9), job request (05 §5.2.1), job (05 §5.2.2), queue (05 §5.3), wake token and wake-up (05 §5.5), client grant and pairing with a code (09 §9.4.2, §9.5) | 04, 05, 09 |
 | `ErrorBody.type` lists exactly the error types of the §4.9 table | 04 §4.9 |
+| The host information example in the spec matches `HostInfo` | 04 §4.3 |
 
 ### Host checks (`tests/host/`)
 
@@ -272,6 +273,8 @@ Each item below is also listed as a skipped test in `tests/test_not_covered.py`.
 | Job kinds other than `chat` (05 §5.2.1) | Belong to the Audio and Media profiles, not yet covered. |
 | `paused_reason` `host_offline_resumed` (05 §5.2.2) | A host may resume an interrupted job without showing this state, so no test can require it; the stub keeps no jobs across a restart. |
 | Cancelling by closing the stream (02 §2.6) | Not observable over the loopback binding. |
+| A host's `features` list only what it accepts, and it accepts what they list (04 §4.3) | Not yet covered. |
+| ALPN: identifiers offered most preferred first; no identifier in common fails before any request (02 §2.1, 04 §4.10) | Needs the real transport. |
 | The compatibility profile, optional (09) | Not yet covered; 09 §9.9 lists the checks. |
 | The wake hook, optional (05 §5.5), 07 §7.2.9: address rules, the fixed body, rate and delay, silence after the grant ends | Not yet covered: needs a test-mode control that captures wake-ups instead of sending them. |
 

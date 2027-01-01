@@ -856,7 +856,7 @@ components:
           properties:
             name: { type: string }
             version: { type: string }
-        versions: { type: array, items: { type: string }, examples: [['0.1']] }
+        versions: { type: array, items: { type: string }, examples: [['0.1']], description: One entry per major version the host speaks, with its minor version; the whole draft number before 1.0 (spec/04-api.md §4.10). }
         profiles:
           type: array
           items: { enum: [core, chat, audio, jobs, media, compatibility] }
@@ -868,6 +868,15 @@ components:
         max_request_bytes: { type: integer }
         job_result_retention_seconds: { type: integer, minimum: 86400 }
         long_jobs_paused_reason: { type: [string, 'null'] }
+        features:
+          type: object
+          description: For each capability type the host serves, the optional constraints and request fields it supports (spec/04-api.md §4.3).
+          additionalProperties:
+            type: object
+            properties:
+              constraints: { type: array, items: { type: string } }
+              request_fields: { type: array, items: { type: string } }
+            additionalProperties: false
     Fit:
       type: object
       required: [rating]
