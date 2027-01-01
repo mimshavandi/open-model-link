@@ -517,6 +517,438 @@
         "run_on_battery": false
       },
       "expires_at": null
+    },
+    "wake": {
+      "app_id": "12e946d2ad27329c77a81a7112ab06772dc60e856f118b84bf03056d48e9a3f3",
+      "manifest": {
+        "oml": "0.1",
+        "app": {
+          "name": "Conformance wake",
+          "developer": "OML conformance suite",
+          "version": "0.1.0"
+        },
+        "purpose": "Exercises the wake hook.",
+        "capabilities": [
+          {
+            "id": "chat",
+            "type": "chat",
+            "required": true,
+            "purpose": "Answers test prompts."
+          },
+          {
+            "id": "render",
+            "type": "long-render",
+            "purpose": "Runs test prompts as jobs.",
+            "constraints": {
+              "for": [
+                "chat"
+              ],
+              "background": true,
+              "max_job_hours": 1
+            }
+          },
+          {
+            "id": "chat-fg",
+            "type": "chat",
+            "purpose": "Answers test prompts in jobs that run only while the app is connected."
+          },
+          {
+            "id": "render-fg",
+            "type": "long-render",
+            "purpose": "Runs test prompts as jobs while the app is connected.",
+            "constraints": {
+              "for": [
+                "chat-fg"
+              ],
+              "background": false
+            }
+          }
+        ],
+        "wake": {
+          "url": "https://2.0.0.1/oml-wake"
+        }
+      },
+      "capabilities": {
+        "chat": [
+          "echo-1"
+        ],
+        "render": [],
+        "chat-fg": [
+          "echo-1"
+        ],
+        "render-fg": []
+      },
+      "limits": {
+        "requests_per_minute": 600,
+        "max_concurrent_requests": 8,
+        "max_queued_jobs": 2,
+        "max_job_segments": 4,
+        "max_job_hours": 1,
+        "long_jobs_window": "any_time",
+        "run_on_battery": true
+      },
+      "expires_at": null,
+      "wake": true
+    },
+    "wake-ask": {
+      "app_id": "ad8198ee9aba130e096e73674965892076727d642f3576f4b043fb4755d17bec",
+      "manifest": {
+        "oml": "0.1",
+        "app": {
+          "name": "Conformance wake-ask",
+          "developer": "OML conformance suite",
+          "version": "0.1.0"
+        },
+        "purpose": "Exercises the wake hook.",
+        "capabilities": [
+          {
+            "id": "chat",
+            "type": "chat",
+            "required": true,
+            "purpose": "Answers test prompts."
+          },
+          {
+            "id": "render",
+            "type": "long-render",
+            "purpose": "Runs test prompts as jobs.",
+            "constraints": {
+              "for": [
+                "chat"
+              ],
+              "background": true,
+              "max_job_hours": 1
+            }
+          },
+          {
+            "id": "chat-fg",
+            "type": "chat",
+            "purpose": "Answers test prompts in jobs that run only while the app is connected."
+          },
+          {
+            "id": "render-fg",
+            "type": "long-render",
+            "purpose": "Runs test prompts as jobs while the app is connected.",
+            "constraints": {
+              "for": [
+                "chat-fg"
+              ],
+              "background": false
+            }
+          }
+        ],
+        "wake": {
+          "url": "https://2.0.0.1/oml-wake"
+        }
+      },
+      "capabilities": {
+        "chat": [
+          "echo-1"
+        ],
+        "render": [],
+        "chat-fg": [
+          "echo-1"
+        ],
+        "render-fg": []
+      },
+      "limits": {
+        "requests_per_minute": 600,
+        "max_concurrent_requests": 8,
+        "max_queued_jobs": 2,
+        "max_job_segments": 4,
+        "max_job_hours": 1,
+        "long_jobs_window": "ask",
+        "run_on_battery": true
+      },
+      "expires_at": null,
+      "wake": true
+    },
+    "wake-off": {
+      "app_id": "4373f35ac580de1c97fb7fa9442fe804988aaeee32ef9e883f8c069d04152f66",
+      "manifest": {
+        "oml": "0.1",
+        "app": {
+          "name": "Conformance wake-off",
+          "developer": "OML conformance suite",
+          "version": "0.1.0"
+        },
+        "purpose": "Exercises the wake hook.",
+        "capabilities": [
+          {
+            "id": "chat",
+            "type": "chat",
+            "required": true,
+            "purpose": "Answers test prompts."
+          },
+          {
+            "id": "render",
+            "type": "long-render",
+            "purpose": "Runs test prompts as jobs.",
+            "constraints": {
+              "for": [
+                "chat"
+              ],
+              "background": true,
+              "max_job_hours": 1
+            }
+          },
+          {
+            "id": "chat-fg",
+            "type": "chat",
+            "purpose": "Answers test prompts in jobs that run only while the app is connected."
+          },
+          {
+            "id": "render-fg",
+            "type": "long-render",
+            "purpose": "Runs test prompts as jobs while the app is connected.",
+            "constraints": {
+              "for": [
+                "chat-fg"
+              ],
+              "background": false
+            }
+          }
+        ],
+        "wake": {
+          "url": "https://2.0.0.1/oml-wake"
+        }
+      },
+      "capabilities": {
+        "chat": [
+          "echo-1"
+        ],
+        "render": [],
+        "chat-fg": [
+          "echo-1"
+        ],
+        "render-fg": []
+      },
+      "limits": {
+        "requests_per_minute": 600,
+        "max_concurrent_requests": 8,
+        "max_queued_jobs": 2,
+        "max_job_segments": 4,
+        "max_job_hours": 1,
+        "long_jobs_window": "any_time",
+        "run_on_battery": true
+      },
+      "expires_at": null,
+      "wake": true
+    },
+    "wake-listen": {
+      "app_id": "0ba5dad704ab6e317a8ef3e4b7915c683fc22e6d636f5d8eb1d6b62b602d8a86",
+      "manifest": {
+        "oml": "0.1",
+        "app": {
+          "name": "Conformance wake-listen",
+          "developer": "OML conformance suite",
+          "version": "0.1.0"
+        },
+        "purpose": "Exercises the wake hook.",
+        "capabilities": [
+          {
+            "id": "chat",
+            "type": "chat",
+            "required": true,
+            "purpose": "Answers test prompts."
+          },
+          {
+            "id": "render",
+            "type": "long-render",
+            "purpose": "Runs test prompts as jobs.",
+            "constraints": {
+              "for": [
+                "chat"
+              ],
+              "background": true,
+              "max_job_hours": 1
+            }
+          },
+          {
+            "id": "chat-fg",
+            "type": "chat",
+            "purpose": "Answers test prompts in jobs that run only while the app is connected."
+          },
+          {
+            "id": "render-fg",
+            "type": "long-render",
+            "purpose": "Runs test prompts as jobs while the app is connected.",
+            "constraints": {
+              "for": [
+                "chat-fg"
+              ],
+              "background": false
+            }
+          }
+        ],
+        "wake": {
+          "url": "https://2.0.0.1/oml-wake"
+        }
+      },
+      "capabilities": {
+        "chat": [
+          "echo-1"
+        ],
+        "render": [],
+        "chat-fg": [
+          "echo-1"
+        ],
+        "render-fg": []
+      },
+      "limits": {
+        "requests_per_minute": 600,
+        "max_concurrent_requests": 8,
+        "max_queued_jobs": 2,
+        "max_job_segments": 4,
+        "max_job_hours": 1,
+        "long_jobs_window": "any_time",
+        "run_on_battery": true
+      },
+      "expires_at": null,
+      "wake": true
+    },
+    "wake-end": {
+      "app_id": "639525a1bd60ae014f0ea885b00a46baffaabe6c1668622a58e31d4025489afe",
+      "manifest": {
+        "oml": "0.1",
+        "app": {
+          "name": "Conformance wake-end",
+          "developer": "OML conformance suite",
+          "version": "0.1.0"
+        },
+        "purpose": "Exercises the wake hook.",
+        "capabilities": [
+          {
+            "id": "chat",
+            "type": "chat",
+            "required": true,
+            "purpose": "Answers test prompts."
+          },
+          {
+            "id": "render",
+            "type": "long-render",
+            "purpose": "Runs test prompts as jobs.",
+            "constraints": {
+              "for": [
+                "chat"
+              ],
+              "background": true,
+              "max_job_hours": 1
+            }
+          },
+          {
+            "id": "chat-fg",
+            "type": "chat",
+            "purpose": "Answers test prompts in jobs that run only while the app is connected."
+          },
+          {
+            "id": "render-fg",
+            "type": "long-render",
+            "purpose": "Runs test prompts as jobs while the app is connected.",
+            "constraints": {
+              "for": [
+                "chat-fg"
+              ],
+              "background": false
+            }
+          }
+        ],
+        "wake": {
+          "url": "https://2.0.0.1/oml-wake"
+        }
+      },
+      "capabilities": {
+        "chat": [
+          "echo-1"
+        ],
+        "render": [],
+        "chat-fg": [
+          "echo-1"
+        ],
+        "render-fg": []
+      },
+      "limits": {
+        "requests_per_minute": 600,
+        "max_concurrent_requests": 8,
+        "max_queued_jobs": 2,
+        "max_job_segments": 4,
+        "max_job_hours": 1,
+        "long_jobs_window": "any_time",
+        "run_on_battery": true
+      },
+      "expires_at": null,
+      "wake": true
+    },
+    "wake-local": {
+      "app_id": "8a33ded8f0034403ddbf336512d7c2b1f5016aa088e2b297e062cc4a2a10985e",
+      "manifest": {
+        "oml": "0.1",
+        "app": {
+          "name": "Conformance wake-local",
+          "developer": "OML conformance suite",
+          "version": "0.1.0"
+        },
+        "purpose": "Exercises the wake hook.",
+        "capabilities": [
+          {
+            "id": "chat",
+            "type": "chat",
+            "required": true,
+            "purpose": "Answers test prompts."
+          },
+          {
+            "id": "render",
+            "type": "long-render",
+            "purpose": "Runs test prompts as jobs.",
+            "constraints": {
+              "for": [
+                "chat"
+              ],
+              "background": true,
+              "max_job_hours": 1
+            }
+          },
+          {
+            "id": "chat-fg",
+            "type": "chat",
+            "purpose": "Answers test prompts in jobs that run only while the app is connected."
+          },
+          {
+            "id": "render-fg",
+            "type": "long-render",
+            "purpose": "Runs test prompts as jobs while the app is connected.",
+            "constraints": {
+              "for": [
+                "chat-fg"
+              ],
+              "background": false
+            }
+          }
+        ],
+        "wake": {
+          "url": "https://127.0.0.1/oml-wake"
+        }
+      },
+      "capabilities": {
+        "chat": [
+          "echo-1"
+        ],
+        "render": [],
+        "chat-fg": [
+          "echo-1"
+        ],
+        "render-fg": []
+      },
+      "limits": {
+        "requests_per_minute": 600,
+        "max_concurrent_requests": 8,
+        "max_queued_jobs": 2,
+        "max_job_segments": 4,
+        "max_job_hours": 1,
+        "long_jobs_window": "any_time",
+        "run_on_battery": true
+      },
+      "expires_at": null,
+      "wake": true
     }
   },
   "no_grant_app_id": "332683256cc1277f5fe2e5a5f5fc4a660977c3b91633f9d2468914d0e1e3d4d3"

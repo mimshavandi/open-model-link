@@ -33,6 +33,7 @@ import argparse
 import base64
 import collections
 import hashlib
+import ipaddress
 import itertools
 import json
 import math
@@ -103,6 +104,8 @@ JOB_EVENT_WAIT_S = 60.0
 MESSAGE_FIELDS = {"role", "content", "name", "tool_calls", "tool_call_id"}
 ROLES = {"system", "developer", "user", "assistant", "tool"}
 EMBED_FIELDS = {"model", "input", "encoding_format", "dimensions"}
+WAKE_TOKEN = re.compile(r"^[A-Za-z0-9_-]{22,128}$")  # 05 §5.5: the form a host checks
+WAKE_MIN_GAP_S = 60.0  # 05 §5.5: at most one wake-up per grant per minute
 CONSENT_COOLDOWN_S = 24 * 3600  # 03 §3.4: no new widening for 24 hours after a refusal
 # Controls that set one host condition: path -> (State attribute, body field,
 # value on DELETE). DELETE returns to the stub's own state.
@@ -153,6 +156,10 @@ class Grant:
         self.capabilities: dict[str, list[str]] = data["capabilities"]
         self.limits: dict[str, Any] = data["limits"]
         self.expires_at = data.get("expires_at")
+        # 05 §5.5: the person turned the wake hook on at approval (the fixture's `wake`),
+        # and the manifest asks for it. The token is the app's, set with PUT.
+        self.wake_on = bool(data.get("wake")) and "wake" in self.manifest
+        self.wake_token: str | None = None
         self.ended = False
         self.grant_id = "grant-" + hashlib.sha256(self.app_id.encode()).hexdigest()[:16]
         self.created_at = "2026-01-01T00:00:00Z"
@@ -182,7 +189,15 @@ class Grant:
             else {k: self.pending[k] for k in ("pending_id", "manifest_digest", "requested_at")},
             "created_at": self.created_at,
             "expires_at": self.expires_at,
+            "wake": {"url": self.manifest["wake"]["url"], "token_set": self.wake_token is not None}
+            if self.wake_on
+            else None,
         }
+
+    def wake_off(self) -> None:
+        """05 §5.5: the hook is off; the token goes with it."""
+        self.wake_on = False
+        self.wake_token = None
 
 
 class State:
@@ -205,6 +220,13 @@ class State:
         # Per-app request limits (05 §5.4): start times in the last minute, and requests in flight.
         self.starts: dict[str, collections.deque[float]] = {}
         self.inflight: dict[str, int] = {}
+        # 05 §5.5: wake-ups. The stub never sends one: it records what it would send
+        # (or why it refused), for the wake-ups control. Per grant: when the last was
+        # sent, and whether one is waiting for the minute to pass.
+        self.wake_ups: list[dict[str, Any]] = []
+        self.wake_last: dict[str, float] = {}
+        self.wake_waiting: set[str] = set()
+        self.listening: dict[str, int] = {}  # job id -> event streams open
 
     def end_grant(self, app_id: str) -> bool:
         with self.cond:
@@ -212,6 +234,7 @@ class State:
             if g is None:
                 return False
             g.ended = True
+            g.wake_off()  # 05 §5.5: nothing is sent after the grant ends
             self.queue.pop(app_id, None)
             # spec/01-pairing.md §1.6: the app's jobs and results go with the grant.
             for job_id in [j for j, job in self.jobs.items() if job["app_id"] == app_id]:
@@ -354,8 +377,16 @@ class Handler(BaseHTTPRequestHandler):
         st = self.state
         if method == "GET" and path == "/oml-test/v0/controls":
             controls = ["queue-hold", "revoke", "job-hold", "job-user", "job-approval", "restart"]
-            controls += ["job-estimate", "job-window", "power", "host-busy", "manifest-consent"]
+            controls += ["job-estimate", "job-window", "power", "host-busy", "manifest-consent", "wake-ups"]
             self._send_json(200, {"controls": controls})
+        elif method == "GET" and path == "/oml-test/v0/wake-ups":
+            with st.cond:
+                out = [dict(w) for w in st.wake_ups]
+            self._send_json(200, {"wake_ups": out})
+        elif method == "DELETE" and path == "/oml-test/v0/wake-ups":
+            with st.cond:
+                st.wake_ups.clear()
+            self._send_empty(204)
         elif method == "POST" and path == "/oml-test/v0/queue-hold":
             body = self._json_body()
             with st.cond:
@@ -489,6 +520,7 @@ class Handler(BaseHTTPRequestHandler):
             "/oml/v0/host": {"GET": self._host},
             "/oml/v0/grant": {"GET": self._grant, "DELETE": self._end_grant},
             "/oml/v0/grant/manifest": {"POST": self._update_manifest},
+            "/oml/v0/grant/wake": {"PUT": self._set_wake_token, "DELETE": self._delete_wake_token},
             "/oml/v0/capabilities": {"GET": self._capabilities},
             "/oml/v0/queue": {"GET": self._queue},
             "/v1/models": {"GET": self._models},
@@ -581,7 +613,9 @@ class Handler(BaseHTTPRequestHandler):
         old_caps = {c["id"]: c for c in old["capabilities"]}
         if any(old_caps.get(c["id"]) != c for c in new["capabilities"]):
             return False
-        rest = lambda m: {k: v for k, v in m.items() if k != "capabilities"}  # noqa: E731
+        if "wake" in new and new["wake"] != old.get("wake"):
+            return False  # adding wake or changing its URL widens
+        rest = lambda m: {k: v for k, v in m.items() if k not in ("capabilities", "wake")}  # noqa: E731
         return rest(old) == rest(new)
 
     def _update_manifest(self, grant: Grant) -> None:
@@ -594,6 +628,8 @@ class Handler(BaseHTTPRequestHandler):
             if self._only_removes(grant.manifest, manifest):
                 ids = {c["id"] for c in manifest["capabilities"]}
                 grant.set_manifest(manifest, {c: m for c, m in grant.capabilities.items() if c in ids})
+                if "wake" not in manifest:
+                    grant.wake_off()  # 03 §3.4: removing wake turns the hook off
                 out = grant.to_json()
                 status = 200
             else:
@@ -1092,8 +1128,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._prefixed(i, self._validate_chat, {**inp, "model": "-"})
             inputs.append(inp)
         options = body.get("options", {})
-        if not isinstance(options, dict) or not isinstance(options.get("background", False), bool):
-            raise ApiError("invalid_request", "options must be an object; background a boolean.", "options")
+        if not isinstance(options, dict) or not all(
+            isinstance(options.get(k, False), bool) for k in ("background", "wake")
+        ):
+            raise ApiError("invalid_request", "options must be an object; background and wake booleans.", "options")
         # outside_grant
         cap_id = body["capability"]
         render = next(
@@ -1109,6 +1147,9 @@ class Handler(BaseHTTPRequestHandler):
         # 05 §5.2.1: background only where the grant's long-render allows it.
         if options.get("background") and not render["constraints"].get("background"):
             raise ApiError("outside_grant", "This grant doesn't allow background jobs.", "options.background")
+        # 05 §5.5: a wake-up needs the wake hook in the grant.
+        if options.get("wake") and not grant.wake_on:
+            raise ApiError("outside_grant", "This grant has no wake hook.", "options.wake")
         # 05 §5.4: a job over a size limit can never run as it is.
         if len(segments) > grant.limits["max_job_segments"]:
             raise ApiError(
@@ -1136,7 +1177,7 @@ class Handler(BaseHTTPRequestHandler):
         model = self._require_model(grant, cap_id, model)
         # unsupported_parameter
         self._unknown(body, JOB_FIELDS, "")
-        self._unknown(options, {"background"}, "options.")
+        self._unknown(options, {"background", "wake"}, "options.")
         if body["kind"] != "chat":
             raise ApiError("unsupported_parameter", "This stub runs only chat jobs.", "kind")
         if "output" in body:
@@ -1168,11 +1209,13 @@ class Handler(BaseHTTPRequestHandler):
                     for i, seg in enumerate(segments)
                 ],
                 "events": [],
+                "wake": bool(options.get("wake")),
             }
             st.jobs[job_id] = job
             if grant.limits["long_jobs_window"] == "ask":
                 # 05 §5.4: accepted, then waiting for the person on the host.
                 job["state"], job["paused_reason"] = "paused", "awaiting_approval"
+                self._wake(job)
             elif self._host_reason(job) is not None:
                 job["state"], job["paused_reason"], job["host_paused"] = "paused", self._host_reason(job), True
             accepted = self._job_json(job)
@@ -1313,6 +1356,90 @@ class Handler(BaseHTTPRequestHandler):
         job["state"], job["paused_reason"], job["cancelled_by"] = state, None, cancelled_by
         job["ended_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         job["events"].append(("state", self._job_json(job)))
+        self._wake(job)
+
+    # --- the wake hook (spec/05-jobs-and-queue.md §5.5) -----------------------
+
+    def _wake(self, job: dict[str, Any]) -> None:
+        """A job that asked for a wake-up has ended or waits for approval. Call with
+        state.cond held. Nothing while the app listens to the job's events; at most one
+        per grant per minute, later ones joined into one sent when the minute is over."""
+        st = self.state
+        grant = st.grants[job["app_id"]]
+        if not job.get("wake") or st.listening.get(job["id"], 0) > 0:
+            return
+        if job["app_id"] in st.wake_waiting:
+            return  # joined into the one already waiting
+        wait = st.wake_last.get(job["app_id"], -math.inf) + WAKE_MIN_GAP_S - time.monotonic()
+        if wait <= 0:
+            self._send_wake(grant)
+            return
+        st.wake_waiting.add(job["app_id"])
+
+        def later() -> None:
+            with st.cond:
+                st.wake_waiting.discard(job["app_id"])
+                self._send_wake(grant)
+
+        timer = threading.Timer(wait, later)
+        timer.daemon = True
+        timer.start()
+
+    def _send_wake(self, grant: Grant) -> None:
+        """Record the wake-up the host would send, or why it refuses. Call with state.cond
+        held. Nothing after the grant ends or the hook is off, or before a token is set."""
+        st = self.state
+        if grant.ended or not grant.wake_on or grant.wake_token is None:
+            return
+        url = grant.manifest["wake"]["url"]
+        entry: dict[str, Any] = {"app_id": grant.app_id, "url": url}
+        refused = self._wake_address_problem(url)
+        if refused is not None:
+            entry["refused"] = refused
+        else:
+            entry["body"] = {"oml_wake": 1, "token": grant.wake_token}
+            st.wake_last[grant.app_id] = time.monotonic()
+        st.wake_ups.append(entry)
+
+    @staticmethod
+    def _wake_address_problem(url: str) -> str | None:
+        """05 §5.5: https only, and the host's addresses all public. The stub resolves
+        a name itself; a fixture uses address literals, so a run needs no name lookup."""
+        parts = urlsplit(url)
+        if parts.scheme != "https" or not parts.hostname:
+            return "not_https"
+        try:
+            addresses = [ipaddress.ip_address(parts.hostname)]
+        except ValueError:
+            try:
+                infos = socket.getaddrinfo(parts.hostname, parts.port or 443, proto=socket.IPPROTO_TCP)
+            except OSError:
+                return "not_resolved"
+            addresses = [ipaddress.ip_address(i[4][0].split("%")[0]) for i in infos]
+        if not addresses or not all(a.is_global for a in addresses):
+            return "address_not_public"
+        return None
+
+    def _set_wake_token(self, grant: Grant) -> None:
+        body = self._json_body()
+        if not grant.wake_on:
+            raise ApiError("outside_grant", "This grant has no wake hook.", "wake")
+        if not isinstance(body, dict) or set(body) != {"token"}:
+            raise ApiError("invalid_request", "The body is {\"token\": \"...\"}.", "token")
+        token = body["token"]
+        if not isinstance(token, str) or not WAKE_TOKEN.match(token):
+            raise ApiError("invalid_request", "A token is 22 to 128 of A-Z a-z 0-9 _ -.", "token")
+        with self.state.cond:
+            grant.wake_token = token
+        self._send_empty(204)
+
+    def _delete_wake_token(self, grant: Grant) -> None:
+        self._read_body()
+        if not grant.wake_on:
+            raise ApiError("outside_grant", "This grant has no wake hook.", "wake")
+        with self.state.cond:
+            grant.wake_token = None
+        self._send_empty(204)
 
     def _job(self, grant: Grant, job_id: str) -> dict[str, Any]:
         job = self.state.jobs.get(job_id)
@@ -1371,6 +1498,19 @@ class Handler(BaseHTTPRequestHandler):
         self._write_chunk(b"event: state\ndata: " + json.dumps(first).encode() + b"\n\n")
         deadline = time.monotonic() + JOB_EVENT_WAIT_S
         ended = first["state"] in ("completed", "failed", "cancelled")
+        with st.cond:
+            # 05 §5.5: no wake-up for a job whose events the app is listening to.
+            st.listening[job_id] = st.listening.get(job_id, 0) + 1
+        try:
+            self._stream_job_events(job, job_id, sent, ended, deadline)
+        finally:
+            with st.cond:
+                st.listening[job_id] -= 1
+        self.wfile.write(b"0\r\n\r\n")
+        self.wfile.flush()
+
+    def _stream_job_events(self, job: dict[str, Any], job_id: str, sent: int, ended: bool, deadline: float) -> None:
+        st = self.state
         while not ended and time.monotonic() < deadline:
             with st.cond:
                 if job_id not in st.jobs:
@@ -1383,8 +1523,6 @@ class Handler(BaseHTTPRequestHandler):
                 self._write_chunk(f"event: {name}\ndata: ".encode() + json.dumps(data).encode() + b"\n\n")
                 if name == "state" and data["state"] in ("completed", "failed", "cancelled"):
                     ended = True
-        self.wfile.write(b"0\r\n\r\n")
-        self.wfile.flush()
 
 
 class _ThreadingHTTPServer6(ThreadingHTTPServer):

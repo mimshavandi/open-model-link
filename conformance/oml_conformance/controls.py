@@ -27,6 +27,7 @@ JOB_WINDOW = "job-window"
 POWER = "power"
 HOST_BUSY = "host-busy"
 MANIFEST_CONSENT = "manifest-consent"
+WAKE_UPS = "wake-ups"
 
 
 class TestControls:
@@ -107,6 +108,16 @@ class TestControls:
     def release_jobs(self) -> None:
         status, body = self._call("DELETE", "/job-hold")
         assert status == 204, f"job-hold release failed: HTTP {status} {body[:200]!r}"
+
+    def wake_ups(self, app_id: str) -> list[dict[str, Any]]:
+        """The wake-ups the host would have sent for that app, or refused (05 §5.5)."""
+        status, body = self._call("GET", "/wake-ups")
+        assert status == 200, f"wake-ups control failed: HTTP {status} {body[:200]!r}"
+        return [w for w in json.loads(body)["wake_ups"] if w.get("app_id") == app_id]
+
+    def clear_wake_ups(self) -> None:
+        status, body = self._call("DELETE", "/wake-ups")
+        assert status == 204, f"wake-ups clear failed: HTTP {status} {body[:200]!r}"
 
     def user_job(self, job_id: str, action: str) -> None:
         """Act as the user pausing, resuming or cancelling a job on the host."""
