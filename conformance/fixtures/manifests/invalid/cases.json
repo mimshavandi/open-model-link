@@ -7,10 +7,6 @@
     "rule": "schema",
     "why": "oml must be 0.1"
   },
-  "extra-top-level-member.json": {
-    "rule": "schema",
-    "why": "no other top-level members"
-  },
   "empty-app-name.json": {
     "rule": "schema",
     "why": "app.name needs at least one character"

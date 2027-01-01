@@ -11,7 +11,10 @@ The JSON Schema is [schemas/manifest.schema.json](../schemas/manifest.schema.jso
 - does not validate against the schema, or is not I-JSON. Validating means checking the schema's assertions; `format` is an annotation in JSON Schema 2020-12 and is not checked. What a value must look like is given by assertions instead: `app.url` by its `pattern`, an `https://` URL with a host name, an optional port, and no user name or spaces;
 - uses the same capability `id` twice;
 - has a `long-render` whose `for` names an id that is not in the manifest, or names another `long-render`;
-- marks as `required` a capability of a type the host does not know (§3.2).
+- marks as `required` a capability of a type the host does not know (§3.2);
+- has an `oml` whose major version, or whole draft number before 1.0, differs from the one the connection's ALPN identifier carries ([02-transport.md §2.1](02-transport.md#21-iroh-over-quic)); `param` is `oml`.
+
+**Fields a host doesn't know.** A host MUST ignore a top-level member it doesn't know, and a member named `x-…` in `app` or in a capability ([04-api.md §4.10](04-api.md#410-versions-features-and-extensions)). An ignored member MUST NOT grant, widen or change anything: the grant is decided only by the members this chapter defines. Inside the objects it defines, the schema stays strict, so any other unknown member is `manifest_invalid`. A constraint the host doesn't know, `x-` or not, is not ignored but counts as unmet (§3.3).
 
 `oml` is the oldest version of this specification the manifest needs. While this is a draft it is `0.1` exactly. From 1.0 it is the oldest minor version the app needs, for example `"1.2"`, and a host on an older minor version of the same major version treats what it doesn't know by the rules for unknown types and constraints (§3.2, §3.3; [04-api.md §4.10](04-api.md#410-versions-features-and-extensions)).
 

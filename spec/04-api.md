@@ -100,6 +100,7 @@
 
 - A host SHOULD include `features`. It lists, for each capability type the host serves, the optional constraints ([03-manifest.md §3.3](03-manifest.md#33-constraints)) and the optional request fields it supports. It lists what the host's code supports; what a grant allows is in `GET /oml/v0/grant` and `GET /oml/v0/capabilities`.
 - A host MUST list in `features` only what it accepts, and MUST accept what it lists there, where the grant allows it.
+- An app MUST ignore a capability type, or an entry under `constraints` or `request_fields`, that it doesn't know.
 - `features` is a convenience, never a reason to ignore a field: a field the host doesn't support is still `unsupported_parameter` (§4.1).
 
 ## 4.4 Streaming
@@ -247,5 +248,6 @@ A path the host serves for a capability the grant doesn't include (for example `
   - in a request: `unsupported_parameter` (§4.1);
   - in a manifest, as a capability type: rejected if `required`, otherwise left out and shown on the approval screen ([03-manifest.md §3.2](03-manifest.md#32-capability-types));
   - in a manifest, as a constraint: the capability is one the host can't meet ([03-manifest.md §3.3](03-manifest.md#33-constraints)), since a constraint narrows what the app needs;
+  - in a manifest, as any other member (top level, `app` or a capability): ignored, and never grants anything ([03-manifest.md §3.1](03-manifest.md#31-what-the-manifest-is));
   - in a response: apps ignore it (§4.1).
 - **Promotion.** Once two independent implementations use an extension in the same way, it MAY be added to this specification in a minor version, without the `x-` prefix. For the rest of that major version, a host that supported the `x-` name SHOULD accept both names.

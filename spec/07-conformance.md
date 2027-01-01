@@ -24,7 +24,7 @@ A conforming host:
 1. works end to end on a local network with relays and outside address lookup turned off, and uses neither, nor router port mapping, unless the user turned them on;
 2. never downloads or enables a model because an app asked;
 3. shows only matching models at pairing, and never a `too_large` one;
-4. refuses unknown request fields with `unsupported_parameter` instead of ignoring them;
+4. refuses unknown request fields with `unsupported_parameter` instead of ignoring them, and lists in `features` only what it accepts and accepts what it lists there ([04-api.md §4.3](04-api.md#43-host-information));
 5. when the request sent `OML-Max-Wait`, answers `queue_busy` at once if its wait estimate exceeds it, or if it has no estimate and the work would not start at once;
 6. sends `null`, not a made-up number, when it has no wait estimate;
 7. deletes an app's results and voices when its grant ends;
@@ -35,7 +35,7 @@ A conforming host:
 A first version of a conformance test suite is in [conformance/](../conformance/README.md). It checks:
 
 - manifests against the schema and the rules in [03-manifest.md §3.1](03-manifest.md#31-what-the-manifest-is) that the schema can't express, and that [schemas/openapi.yaml](../schemas/openapi.yaml) and the JSON examples in this specification agree;
-- part of the Core and Chat profiles against a running host: the read endpoints, the error shape and types of [04-api.md §4.9](04-api.md#49-errors), grant checks, revocation, chat completions with streaming, embeddings, and requirements 4, 5 and 6 of §7.2.
+- part of the Core and Chat profiles against a running host: the read endpoints, the error shape and types of [04-api.md §4.9](04-api.md#49-errors), grant checks, revocation, chat completions with streaming, embeddings, and requirements 4 (except `features`), 5 and 6 of §7.2.
 
 The suite reaches the host through a loopback test binding that a host offers only in an explicit test mode. That binding is not part of the protocol. So pairing, the check phrase, the transport, relays and the user interface are not tested, nor are requirements 1, 2, 3, 7 and 8 of §7.2, nor the Audio, Jobs and Media profiles beyond a few checks. Those remain self-declared. The suite's README lists what it covers, section by section.
 

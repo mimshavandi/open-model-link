@@ -1,0 +1,18 @@
+{
+  "oml": "0.1",
+  "app": {
+    "name": "Fixture App",
+    "x-example-theme": "dark"
+  },
+  "purpose": "A manifest fixture for the conformance suite.",
+  "capabilities": [
+    {
+      "id": "chat",
+      "type": "chat",
+      "purpose": "Answers questions.",
+      "x-example-priority": 2
+    }
+  ],
+  "x-example-label": "notes",
+  "notes": "A member this draft does not define."
+}
