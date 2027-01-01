@@ -1,6 +1,6 @@
 # 8. Open questions
 
-> **Status: v0.1 draft.** These are listed, not decided. Where another file touches one of them, it states the v0.1 behaviour as a placeholder and points here. Each question has its own issue for comments, linked below.
+> **Status: v0.1 draft.** These are listed, not decided, except where a question's own section gives an accepted answer. Where another file touches one of them, it states the v0.1 behaviour as a placeholder and points here. Each question has its own issue for comments, linked below.
 
 ## Protocol-level questions
 
@@ -42,9 +42,9 @@ A phone app is often not running when a long job finishes. v0.1 has no push: the
 
 Open: should OML define a way for a host to wake an app (which on phones means the platform's push services and a sender that holds the app's push credentials), and what may such a wake-up contain?
 
-#### Proposal (for discussion, not decided)
+#### Decision (accepted, 2027-01-01)
 
-> This is a proposed answer, put forward for comments in issue #6. It changes no other chapter. If it is accepted, its rules move into [05-jobs-and-queue.md](05-jobs-and-queue.md), [03-manifest.md](03-manifest.md) and the schemas.
+> This answer was accepted on 2027-01-01, after comments in issue #6. It changes no other chapter yet: in a follow-up, its rules move into [05-jobs-and-queue.md](05-jobs-and-queue.md), [03-manifest.md](03-manifest.md) and the schemas.
 
 **Summary.** Option 2, as an optional **wake hook**, with less in the wake-up than the issue's leaning suggests: no job id and no status, only a token that tells the app's developer which device to wake. Option 1 stays valid for every host and app that don't implement it. Option 3 is not taken: OML needs no central service.
 
@@ -80,7 +80,7 @@ Open: should OML define a way for a host to wake an app (which on phones means t
 
 **6. What it costs privacy.** The developer's server learns the host's public address and roughly when work for the app changed state. It never learns what the work was. This is why the hook is optional, off by default, shown on the approval screen, and delayed and joined as above.
 
-**7. What else would change.** A `wake` field in the manifest and the `Grant` schema; `options.wake` in job creation; the `PUT` and `DELETE` on `/oml/v0/grant/wake`; a threat row in [06-security-and-privacy.md](06-security-and-privacy.md) (requests to app-supplied URLs); and conformance checks for the address rules, the body, and silence after revocation (with a test-mode control that captures wake-ups instead of sending them).
+**7. What else changes.** A `wake` field in the manifest and the `Grant` schema; `options.wake` in job creation; the `PUT` and `DELETE` on `/oml/v0/grant/wake`; a threat row in [06-security-and-privacy.md](06-security-and-privacy.md) (requests to app-supplied URLs); and conformance checks for the address rules, the body, and silence after revocation (with a test-mode control that captures wake-ups instead of sending them).
 
 **Questions for comment.**
 
