@@ -103,6 +103,8 @@ JOB_KINDS = {"speech", "transcription", "chat", "image", "music"}
 JOB_EVENT_WAIT_S = 60.0
 WAKE_TOKEN = re.compile(r"^[A-Za-z0-9_-]{22,128}$")  # 05 §5.5: the form a host checks
 WAKE_MIN_GAP_S = 60.0  # 05 §5.5: at most one wake-up per grant per minute
+# 03 §3.7: wake.url follows app.url, as in schemas/manifest.schema.json.
+WAKE_URL = re.compile(r"^https://[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*(:[0-9]{1,5})?([/?#][^\s]*)?$")
 MESSAGE_FIELDS = {"role", "content", "name", "tool_calls", "tool_call_id"}
 ROLES = {"system", "developer", "user", "assistant", "tool"}
 EMBED_FIELDS = {"model", "input", "encoding_format", "dimensions"}
@@ -114,7 +116,11 @@ FEATURES = {
         "request_fields": sorted(CHAT_SUPPORTED - {"model", "messages"}),
     },
     "embeddings": {"constraints": [], "request_fields": sorted(EMBED_FIELDS - {"model", "input"})},
-    "long-render": {"constraints": ["background"], "request_fields": sorted(JOB_FIELDS - {"capability", "model", "kind", "segments"})},
+    # `output` is left out: the stub runs only chat jobs, which take none.
+    "long-render": {
+        "constraints": ["background"],
+        "request_fields": sorted(JOB_FIELDS - {"capability", "model", "kind", "segments", "output"}),
+    },
 }
 CONSENT_COOLDOWN_S = 24 * 3600  # 03 §3.4: no new widening for 24 hours after a refusal
 # Controls that set one host condition: path -> (State attribute, body field,
@@ -392,7 +398,8 @@ class Handler(BaseHTTPRequestHandler):
         elif method == "GET" and path == "/oml-test/v0/wake-ups":
             with st.cond:
                 out = [dict(w) for w in st.wake_ups]
-            self._send_json(200, {"wake_ups": out})
+                held = sorted(g.app_id for g in st.grants.values() if g.wake_token is not None)
+            self._send_json(200, {"wake_ups": out, "tokens_held": held})
         elif method == "DELETE" and path == "/oml-test/v0/wake-ups":
             with st.cond:
                 st.wake_ups.clear()
@@ -614,6 +621,11 @@ class Handler(BaseHTTPRequestHandler):
                 for_ids = (c.get("constraints") or {}).get("for")
                 if not isinstance(for_ids, list) or any(f not in ids for f in for_ids):
                     return f"capabilities[{i}].constraints.for", "A long-render names capabilities of the manifest."
+        if "wake" in manifest:
+            wake = manifest["wake"]
+            url = wake.get("url") if isinstance(wake, dict) and set(wake) == {"url"} else None
+            if not isinstance(url, str) or len(url) > 512 or not WAKE_URL.match(url):
+                return "wake.url", "A wake URL is an https:// URL with a host name (03 §3.7)."
         return None
 
     @staticmethod

@@ -949,6 +949,78 @@
       },
       "expires_at": null,
       "wake": true
+    },
+    "wake-name": {
+      "app_id": "876d68774047eb4e519475c1a4656fe74d6fc65e7a5a3e15fdd729f27acc24bb",
+      "manifest": {
+        "oml": "0.1",
+        "app": {
+          "name": "Conformance wake-name",
+          "developer": "OML conformance suite",
+          "version": "0.1.0"
+        },
+        "purpose": "Exercises the wake hook.",
+        "capabilities": [
+          {
+            "id": "chat",
+            "type": "chat",
+            "required": true,
+            "purpose": "Answers test prompts."
+          },
+          {
+            "id": "render",
+            "type": "long-render",
+            "purpose": "Runs test prompts as jobs.",
+            "constraints": {
+              "for": [
+                "chat"
+              ],
+              "background": true,
+              "max_job_hours": 1
+            }
+          },
+          {
+            "id": "chat-fg",
+            "type": "chat",
+            "purpose": "Answers test prompts in jobs that run only while the app is connected."
+          },
+          {
+            "id": "render-fg",
+            "type": "long-render",
+            "purpose": "Runs test prompts as jobs while the app is connected.",
+            "constraints": {
+              "for": [
+                "chat-fg"
+              ],
+              "background": false
+            }
+          }
+        ],
+        "wake": {
+          "url": "https://localhost/oml-wake"
+        }
+      },
+      "capabilities": {
+        "chat": [
+          "echo-1"
+        ],
+        "render": [],
+        "chat-fg": [
+          "echo-1"
+        ],
+        "render-fg": []
+      },
+      "limits": {
+        "requests_per_minute": 600,
+        "max_concurrent_requests": 8,
+        "max_queued_jobs": 2,
+        "max_job_segments": 4,
+        "max_job_hours": 1,
+        "long_jobs_window": "any_time",
+        "run_on_battery": true
+      },
+      "expires_at": null,
+      "wake": true
     }
   },
   "no_grant_app_id": "332683256cc1277f5fe2e5a5f5fc4a660977c3b91633f9d2468914d0e1e3d4d3"
