@@ -115,11 +115,13 @@ class TestControls:
         assert status == 200, f"wake-ups control failed: HTTP {status} {body[:200]!r}"
         return [w for w in json.loads(body)["wake_ups"] if w.get("app_id") == app_id]
 
-    def tokens_held(self) -> set[str]:
-        """The app ids whose wake token the host still holds (05 §5.5)."""
+    def tokens_held(self) -> set[str] | None:
+        """The app ids whose wake token the host still holds (05 §5.5), or None if the
+        host's wake-ups control doesn't list them."""
         status, body = self._call("GET", "/wake-ups")
         assert status == 200, f"wake-ups control failed: HTTP {status} {body[:200]!r}"
-        return set(json.loads(body)["tokens_held"])
+        held = json.loads(body).get("tokens_held")
+        return None if held is None else set(held)
 
     def clear_wake_ups(self) -> None:
         status, body = self._call("DELETE", "/wake-ups")

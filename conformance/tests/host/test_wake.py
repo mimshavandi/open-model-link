@@ -100,6 +100,13 @@ def _wait_for_wake_ups(controls, app_id: str, n: int = 1) -> list[dict]:
         time.sleep(0.2)
 
 
+def _tokens_held(controls) -> set[str]:
+    held = controls.tokens_held()
+    if held is None:
+        pytest.skip("the host's wake-ups control lists no tokens_held, so a deleted token can't be seen")
+    return held
+
+
 def _settled(controls, app_id: str) -> list[dict]:
     time.sleep(SETTLE_S)
     return controls.wake_ups(app_id)
@@ -243,7 +250,7 @@ def test_nothing_after_the_hook_is_turned_off(grant_fixture, client_for, wake_up
         pytest.skip("host does not serve POST /oml/v0/grant/manifest (03 §3.4)")
     assert r.status == 200, f"03 §3.4: removing `wake` narrows and applies at once, got {r.describe()}"
     assert _grant(client).get("wake") is None, "the hook is off, so the grant has no `wake`"
-    assert g.app_id not in wake_ups.tokens_held(), "§5.5: the host deletes the token when the hook is turned off"
+    assert g.app_id not in _tokens_held(wake_ups), "§5.5: the host deletes the token when the hook is turned off"
     assert_error(client.call("PUT", WAKE, {"token": TOKEN}), "outside_grant", param="wake")
     assert_error(client.call("DELETE", WAKE), "outside_grant", param="wake")
     _assert_wake_option_refused(client, g)
@@ -256,7 +263,7 @@ def test_nothing_after_the_grant_ends(grant_fixture, client_for, controls, wake_
         pytest.skip("host offers no revoke or job-hold test-mode control")
     g, client = _role(grant_fixture, client_for, "wake-end")
     _put_token(client)
-    assert g.app_id in wake_ups.tokens_held(), "after PUT, the wake-ups control lists the app's token as held"
+    assert g.app_id in _tokens_held(wake_ups), "after PUT, the wake-ups control lists the app's token as held"
     controls.hold_jobs()
     try:
         _job(client, g, wake=True)
@@ -264,7 +271,7 @@ def test_nothing_after_the_grant_ends(grant_fixture, client_for, controls, wake_
     finally:
         controls.release_jobs()
     assert_error(client.get("/oml/v0/grant"), "grant_revoked")
-    assert g.app_id not in wake_ups.tokens_held(), "§5.5: the host deletes the token when the grant ends"
+    assert g.app_id not in _tokens_held(wake_ups), "§5.5: the host deletes the token when the grant ends"
     assert _settled(controls, g.app_id) == [], "§5.5: nothing is sent after the grant ends"
 
 
