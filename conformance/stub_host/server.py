@@ -103,6 +103,16 @@ JOB_EVENT_WAIT_S = 60.0
 MESSAGE_FIELDS = {"role", "content", "name", "tool_calls", "tool_call_id"}
 ROLES = {"system", "developer", "user", "assistant", "tool"}
 EMBED_FIELDS = {"model", "input", "encoding_format", "dimensions"}
+# 04 §4.3: what the stub accepts, for features in host information. Taken from the
+# sets the requests are checked against, so the two can't differ.
+FEATURES = {
+    "chat": {
+        "constraints": ["json_output", "tool_calls"],
+        "request_fields": sorted(CHAT_SUPPORTED - {"model", "messages"}),
+    },
+    "embeddings": {"constraints": [], "request_fields": sorted(EMBED_FIELDS - {"model", "input"})},
+    "long-render": {"constraints": ["background"], "request_fields": sorted(JOB_FIELDS - {"capability", "model", "kind", "segments"})},
+}
 CONSENT_COOLDOWN_S = 24 * 3600  # 03 §3.4: no new widening for 24 hours after a refusal
 # Controls that set one host condition: path -> (State attribute, body field,
 # value on DELETE). DELETE returns to the stub's own state.
@@ -540,6 +550,7 @@ class Handler(BaseHTTPRequestHandler):
                 "max_request_bytes": MAX_REQUEST_BYTES,
                 "job_result_retention_seconds": 86400,
                 "long_jobs_paused_reason": None,
+                "features": FEATURES,
             },
         )
 

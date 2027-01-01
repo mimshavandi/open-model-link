@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::chat::{self, ChatPlan, EmbeddingsPlan};
-use crate::models::{Match, Model, meets, not_understood};
+use crate::models::{CHAT_CONSTRAINTS, Match, Model, meets, not_understood};
 use crate::time::rfc3339;
 
 /// How long an ended grant's app id is kept, so that the app is told `grant_revoked` (01
@@ -1045,6 +1045,15 @@ impl Host {
     }
 
     fn host_info(&self) -> Value {
+        let (chat_fields, embeddings_fields) = chat::optional_fields();
+        let features = if self.config.serves_chat {
+            json!({
+                "chat": { "constraints": CHAT_CONSTRAINTS, "request_fields": chat_fields },
+                "embeddings": { "constraints": [], "request_fields": embeddings_fields },
+            })
+        } else {
+            json!({})
+        };
         json!({
             "name": self.config.name,
             "implementation": { "name": self.config.implementation_name, "version": self.config.implementation_version },
@@ -1055,6 +1064,7 @@ impl Host {
             // This host runs no jobs; the schema's smallest value.
             "job_result_retention_seconds": 86_400,
             "long_jobs_paused_reason": null,
+            "features": features,
         })
     }
 

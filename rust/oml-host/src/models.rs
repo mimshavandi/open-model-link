@@ -65,17 +65,21 @@ impl Model {
     }
 }
 
+/// The chat constraints this implementation understands (§3.3), also listed in `features` in
+/// host information (§4.3).
+pub const CHAT_CONSTRAINTS: &[&str] = &[
+    "languages",
+    "allow_remote",
+    "min_context_tokens",
+    "tool_calls",
+    "json_output",
+];
+
 /// The constraints of `capability` that this implementation doesn't understand. A capability
 /// with any of them matches no model (§3.3).
 pub fn not_understood(capability: &Value) -> Vec<String> {
     let known: &[&str] = match capability["type"].as_str() {
-        Some("chat") => &[
-            "languages",
-            "allow_remote",
-            "min_context_tokens",
-            "tool_calls",
-            "json_output",
-        ],
+        Some("chat") => CHAT_CONSTRAINTS,
         _ => &[],
     };
     let Some(constraints) = capability["constraints"].as_object() else {

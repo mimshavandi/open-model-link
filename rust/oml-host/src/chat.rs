@@ -193,35 +193,51 @@ fn check_part(found: &mut Found, part: &Value, at: &str) {
     }
 }
 
+/// The chat request fields this host accepts (§4.5).
+const CHAT_FIELDS: &[&str] = &[
+    "model",
+    "messages",
+    "stream",
+    "stream_options",
+    "max_completion_tokens",
+    "max_tokens",
+    "temperature",
+    "top_p",
+    "stop",
+    "seed",
+    "presence_penalty",
+    "frequency_penalty",
+    "response_format",
+    "tools",
+    "tool_choice",
+    "parallel_tool_calls",
+    "n",
+    "user",
+    "metadata",
+    "store",
+];
+
+/// The embeddings request fields this host accepts (§4.6).
+const EMBEDDINGS_FIELDS: &[&str] = &["model", "input", "encoding_format", "dimensions"];
+
+/// Required fields, and fields every host ignores (§4.5): not optional parts a host lists.
+const NOT_OPTIONAL: &[&str] = &["model", "messages", "input", "user", "metadata", "store"];
+
+/// The optional request fields of chat and embeddings, for `features` in host information
+/// (§4.3): taken from the lists the requests are checked against, so the two can't differ.
+pub fn optional_fields() -> (Vec<&'static str>, Vec<&'static str>) {
+    let optional = |list: &[&'static str]| -> Vec<&'static str> {
+        list.iter()
+            .copied()
+            .filter(|f| !NOT_OPTIONAL.contains(f))
+            .collect()
+    };
+    (optional(CHAT_FIELDS), optional(EMBEDDINGS_FIELDS))
+}
+
 /// The checks that need only the request: its shape, and the fields this host supports.
 fn check_request(found: &mut Found, fields: &Map<String, Value>) {
-    only(
-        found,
-        fields,
-        &[
-            "model",
-            "messages",
-            "stream",
-            "stream_options",
-            "max_completion_tokens",
-            "max_tokens",
-            "temperature",
-            "top_p",
-            "stop",
-            "seed",
-            "presence_penalty",
-            "frequency_penalty",
-            "response_format",
-            "tools",
-            "tool_choice",
-            "parallel_tool_calls",
-            "n",
-            "user",
-            "metadata",
-            "store",
-        ],
-        "",
-    );
+    only(found, fields, CHAT_FIELDS, "");
     match get(fields, "messages").and_then(Value::as_array) {
         Some(messages) if !messages.is_empty() => {
             for (index, message) in messages.iter().enumerate() {
@@ -601,12 +617,7 @@ pub fn plan_embeddings(
     if asked.is_none() {
         found.invalid("model", "An embeddings request names a model.");
     }
-    only(
-        &mut found,
-        fields,
-        &["model", "input", "encoding_format", "dimensions"],
-        "",
-    );
+    only(&mut found, fields, EMBEDDINGS_FIELDS, "");
     let inputs = match get(fields, "input") {
         Some(Value::String(_)) => 1,
         Some(Value::Array(items)) if !items.is_empty() && items.iter().all(Value::is_string) => {
@@ -850,6 +861,20 @@ impl Chunks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn features_list_the_optional_fields_the_checks_accept() {
+        let (chat, embeddings) = optional_fields();
+        for f in ["model", "messages", "user", "metadata", "store"] {
+            assert!(
+                !chat.contains(&f),
+                "{f} is required or ignored, not optional"
+            );
+        }
+        assert!(chat.iter().all(|f| CHAT_FIELDS.contains(f)));
+        assert_eq!(chat.len(), CHAT_FIELDS.len() - 5);
+        assert_eq!(embeddings, ["encoding_format", "dimensions"]);
+    }
     use crate::host::{GrantCapability, Limits};
 
     fn grant() -> Grant {

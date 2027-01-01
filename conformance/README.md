@@ -213,6 +213,7 @@ Profiles and requirements from [spec/07-conformance.md](../spec/07-conformance.m
 | Requirement | Profile | Spec | Status |
 |---|---|---|---|
 | `GET /oml/v0/host` matches `HostInfo`; lists `0.1` and `core` | Core | 04 §4.3, 07 §7.1 | Covered |
+| `features`: each optional chat and embeddings field of 04 §4.5–4.6 is accepted exactly when it is listed; listed constraints are §3.3 constraints of that type or `x-` names | Core | 04 §4.3, 07 §7.2.4 | Covered if the host lists `features`; constraints by name only, and `dimensions` not sent |
 | `GET /oml/v0/grant` matches `Grant` and the approved grant: capabilities, bound models, limits, `manifest_digest` = SHA-256(JCS(manifest)) | Core | 01 §1.5 | Covered |
 | Each app sees its own grant and models | Core | 02 §2.6, 04 §4.2 | Covered |
 | `GET /oml/v0/capabilities`: approved capabilities only, bound models, `missing` when none bound | Core | 04 §4.2 | Covered |
@@ -273,7 +274,6 @@ Each item below is also listed as a skipped test in `tests/test_not_covered.py`.
 | Job kinds other than `chat` (05 §5.2.1) | Belong to the Audio and Media profiles, not yet covered. |
 | `paused_reason` `host_offline_resumed` (05 §5.2.2) | A host may resume an interrupted job without showing this state, so no test can require it; the stub keeps no jobs across a restart. |
 | Cancelling by closing the stream (02 §2.6) | Not observable over the loopback binding. |
-| A host's `features` list only what it accepts, and it accepts what they list (04 §4.3) | Not yet covered. |
 | ALPN: identifiers offered most preferred first; no identifier in common fails before any request (02 §2.1, 04 §4.10) | Needs the real transport. |
 | The compatibility profile, optional (09) | Not yet covered; 09 §9.9 lists the checks. |
 | The wake hook, optional (05 §5.5), 07 §7.2.9: address rules, the fixed body, rate and delay, silence after the grant ends | Not yet covered: needs a test-mode control that captures wake-ups instead of sending them. |
