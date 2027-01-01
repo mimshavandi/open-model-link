@@ -28,6 +28,8 @@ The protocol has two roles, app and host. The user is the person both serve.
 
 One host serves many apps. One app may pair with several hosts; each pairing is separate.
 
+The optional compatibility profile adds a third party, the **client**: an existing program that can't pair over the transport and uses a client key instead ([09-compatibility-profile.md](09-compatibility-profile.md)). It is not a protocol role; a host serves it under the same consent rules as an app.
+
 ## 0.3 Terms
 
 | Term | Meaning |
@@ -35,17 +37,20 @@ One host serves many apps. One app may pair with several hosts; each pairing is 
 | **Endpoint key** | An Ed25519 key pair. Each host and each app install has its own. The public key is the endpoint's identity on the transport ([02-transport.md](02-transport.md)). |
 | **Endpoint id** | The 32-byte Ed25519 public key of an endpoint, written as 64 lowercase hexadecimal characters. |
 | **Pairing offer** | A one-time code the host shows as a QR code or a link, holding the host's endpoint id, how to reach it, and a one-time secret ([01-pairing.md](01-pairing.md)). |
-| **Check phrase** | A short code both sides show during pairing, so the user can confirm they are pairing the app they expect. |
+| **Check phrase** | A short code both sides show during pairing, so the user can confirm they are pairing the app they expect. The compatibility profile uses one too, computed differently ([09-compatibility-profile.md §9.4.2](09-compatibility-profile.md#942-pairing-with-a-code)). |
 | **Manifest** | The app's self-declared list of what it needs: capabilities and their constraints ([03-manifest.md](03-manifest.md)). |
 | **Capability** | A kind of model function, such as `chat` or `embeddings`, with constraints. |
 | **Grant** | The host's record of what the user approved for one app install: which capabilities, bound to which models, with which limits. |
 | **Job** | A long-running piece of work, split into segments, with progress, cancel and results ([05-jobs-and-queue.md](05-jobs-and-queue.md)). |
 | **Segment** | One independently rendered and saved part of a job. |
+| **Client** | In the optional compatibility profile only: an existing program that uses the host's models over a plain HTTP listener with a client key ([09-compatibility-profile.md](09-compatibility-profile.md)). |
+| **Client key** | A bearer secret (`omlk_…`) the host issues to one client on its own screen; it selects that client's grant, and the user can revoke it. |
+| **Client grant** | The host's record of what the user approved for one client; it works like an app's grant. |
 | **Relay** | An optional server that forwards encrypted transport packets when the app and host can't reach each other directly. It never sees content. |
 
 ## 0.4 What OML is not
 
-- **Not an account system.** There are no user accounts or passwords, and v0.1 uses no bearer tokens.
+- **Not an account system.** There are no user accounts or passwords. Apps use no bearer tokens; only the optional compatibility profile issues revocable per-program keys, for programs that can't run the transport ([09-compatibility-profile.md](09-compatibility-profile.md)).
 - **Not device sync.** A paired app never joins the user's own device group in the host, and never receives the user's chats, memory, files, settings or keys. It receives only answers to its own requests.
 - **Not a model store.** A host never downloads a model because an app asked for one ([03-manifest.md §3.6](03-manifest.md#36-a-missing-capability)).
 - **Not a business model.** The spec has no pricing or terms of service. Who runs a relay, and on what terms, is each implementation's business.
@@ -73,6 +78,7 @@ One host serves many apps. One app may pair with several hosts; each pairing is 
 5. **Jobs and queue** ([05](05-jobs-and-queue.md)) say what an app sees when the host is busy or the work is long.
 6. **Security and privacy** ([06](06-security-and-privacy.md)) collects the threat model and the rules that follow from it.
 7. **Conformance** ([07](07-conformance.md)) says what an implementation must do to claim support.
+8. **The compatibility profile** ([09](09-compatibility-profile.md)), optional, lets existing programs that speak an OpenAI- or Ollama-compatible HTTP API use the host, with a key the user issues and can revoke.
 
 ## 0.6 Requirement words
 

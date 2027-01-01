@@ -1,0 +1,7 @@
+{
+  "platforms": ["apple"],
+  "apple": {
+    "modules": ["OmlModule"],
+    "podspecPath": "react-native-oml.podspec"
+  }
+}

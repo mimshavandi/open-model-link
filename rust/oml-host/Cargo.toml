@@ -1,0 +1,29 @@
+[package]
+name = "oml-host"
+description = "Open Model Link host side: pairing, grants, revocation, the Core endpoints, and chat and embeddings in front of a model server, for a runtime to embed."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64.workspace = true
+bytes.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+oml-proto = { path = "../oml-proto" }
+oml-transport = { path = "../oml-transport" }
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+oml-client = { path = "../oml-client" }
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[lints]
+workspace = true

@@ -7,6 +7,9 @@ info:
     v0.1 draft. Requests travel over an iroh QUIC connection, one HTTP/1.1
     exchange per bidirectional stream (spec/02-transport.md). There is no API
     key: the connection's authenticated app endpoint id selects the grant.
+    The one exception is the optional compatibility profile
+    (spec/09-compatibility-profile.md): a plain HTTP listener where a client
+    key is sent as a bearer token (the clientKey security scheme).
     Where this file and the text in spec/ disagree, the text wins.
   license:
     name: Apache-2.0
@@ -25,6 +28,7 @@ tags:
   - name: audio
   - name: images
   - name: jobs
+  - name: compatibility
 paths:
   /oml/v0/pair:
     post:
@@ -85,10 +89,13 @@ paths:
       operationId: getGrant
       responses:
         '200':
-          description: This app's grant.
+          description: This app's grant, or on the compatibility profile's listener the client grant (spec/09-compatibility-profile.md §9.5).
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/Grant' }
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/Grant' }
+                  - { $ref: '#/components/schemas/ClientGrant' }
         default: { $ref: '#/components/responses/Error' }
     delete:
       tags: [host]
@@ -549,7 +556,73 @@ paths:
             application/json:
               schema: { type: object }
         default: { $ref: '#/components/responses/Error' }
+  /oml/v0/compat/pair:
+    post:
+      tags: [compatibility]
+      operationId: compatPair
+      summary: A client asks to pair with a code; served only while the user's pairing screen is open (spec/09-compatibility-profile.md §9.4.2).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CompatPairRequest' }
+      responses:
+        '202':
+          description: Show the user code; reveal client_nonce next when host_nonce is present.
+          headers:
+            Cache-Control: { schema: { const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CompatPairStarted' }
+        default: { $ref: '#/components/responses/Error' }
+  /oml/v0/compat/pair/{pairing_id}:
+    parameters:
+      - { name: pairing_id, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [compatibility]
+      operationId: getCompatPairState
+      summary: Poll no more often than interval; the key is returned once.
+      security: []
+      responses:
+        '200':
+          description: Current state.
+          headers:
+            Cache-Control: { schema: { const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CompatPairState' }
+        default: { $ref: '#/components/responses/Error' }
+    delete:
+      tags: [compatibility]
+      operationId: abandonCompatPair
+      security: []
+      responses:
+        '204': { description: Abandoned. }
+        default: { $ref: '#/components/responses/Error' }
+  /oml/v0/compat/pair/{pairing_id}/reveal:
+    parameters:
+      - { name: pairing_id, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [compatibility]
+      operationId: revealCompatPair
+      summary: The client reveals the nonce it committed to, after receiving host_nonce.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CompatPairReveal' }
+      responses:
+        '204': { description: The nonce matches the commitment. }
+        default: { $ref: '#/components/responses/Error' }
 components:
+  securitySchemes:
+    clientKey:
+      type: http
+      scheme: bearer
+      bearerFormat: omlk_ followed by 43 base64url characters
+      description: Only on the compatibility profile's listener (spec/09-compatibility-profile.md §9.3), where it applies to every operation except the /oml/v0/compat/pair paths, which declare security as empty. Over the OML transport there is no key, so the top-level security list is not set.
   parameters:
     Priority:
       name: OML-Priority
@@ -629,6 +702,75 @@ components:
                   - const: idle_only
                   - $ref: '#/components/schemas/DailyWindow'
         run_on_battery: { type: boolean }
+    ClientGrant:
+      type: object
+      description: What a client key may use (spec/09-compatibility-profile.md §9.5). Returned by GET /oml/v0/grant on the compatibility profile's listener.
+      required: [grant_id, client, capabilities, limits, created_at, expires_at]
+      additionalProperties: false
+      properties:
+        grant_id: { type: string }
+        client:
+          type: object
+          required: [name, scope]
+          additionalProperties: false
+          properties:
+            name: { type: string, maxLength: 64 }
+            scope: { enum: [loopback, local-network] }
+        capabilities:
+          type: array
+          items:
+            type: object
+            required: [id, type, models]
+            additionalProperties: false
+            properties:
+              id: { type: string }
+              type: { type: string }
+              models: { type: array, items: { type: string } }
+        limits:
+          type: object
+          required: [requests_per_minute, max_concurrent_requests]
+          additionalProperties: false
+          properties:
+            requests_per_minute: { type: integer, minimum: 0 }
+            max_concurrent_requests: { type: integer, minimum: 0 }
+        created_at: { type: string, format: date-time }
+        expires_at: { type: [string, 'null'], format: date-time }
+    CompatPairRequest:
+      type: object
+      description: POST /oml/v0/compat/pair (spec/09-compatibility-profile.md §9.4.2).
+      required: [name, capabilities]
+      additionalProperties: false
+      properties:
+        name: { type: string, minLength: 1, maxLength: 64 }
+        capabilities: { type: array, minItems: 1, items: { type: string } }
+        client_commit: { type: string, pattern: '^[A-Za-z0-9_-]{43}$', description: 'SHA-256(client_nonce), base64url. Required in the local-network scope.' }
+    CompatPairStarted:
+      type: object
+      required: [pairing_id, user_code, expires_in, interval]
+      additionalProperties: false
+      properties:
+        pairing_id: { type: string, pattern: '^[A-Za-z0-9_-]{22,}$', description: At least 128 random bits, base64url; a secret. }
+        user_code: { type: string, pattern: '^[BCDFGHJKLMNPQRSTVWXZ]{4}-[BCDFGHJKLMNPQRSTVWXZ]{4}$' }
+        host_nonce: { type: string, pattern: '^[A-Za-z0-9_-]{22}$', description: 16 random bytes, base64url; present when the request carried client_commit. }
+        expires_in: { type: integer, minimum: 1, maximum: 600 }
+        interval: { type: integer, minimum: 1 }
+    CompatPairReveal:
+      type: object
+      required: [client_nonce]
+      additionalProperties: false
+      properties:
+        client_nonce: { type: string, pattern: '^[A-Za-z0-9_-]{22}$' }
+    CompatPairState:
+      type: object
+      required: [state]
+      additionalProperties: false
+      properties:
+        state: { enum: [pending, approved, refused, expired] }
+        key: { type: string, pattern: '^omlk_[A-Za-z0-9_-]{43}$' }
+        expires_at: { type: [string, 'null'], format: date-time }
+      if: { properties: { state: { const: approved } } }
+      then: { required: [key, expires_at] }
+      else: { not: { required: [key] } }
     DailyWindow:
       type: object
       description: A daily window in the host's local time.
@@ -676,7 +818,7 @@ components:
         versions: { type: array, items: { type: string }, examples: [['0.1']] }
         profiles:
           type: array
-          items: { enum: [core, chat, audio, jobs, media] }
+          items: { enum: [core, chat, audio, jobs, media, compatibility] }
         relay:
           type: [object, 'null']
           properties:
@@ -1006,6 +1148,7 @@ components:
             - pairing_failed
             - offer_used
             - grant_revoked
+            - invalid_key
             - outside_grant
             - consent_required
             - capability_missing
