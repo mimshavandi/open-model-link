@@ -1,6 +1,6 @@
 # 8. Open questions
 
-> **Status: v0.1 draft.** These are listed, not decided. Where another file touches one of them, it states the v0.1 behaviour as a placeholder and points here. Each question has its own issue for comments, linked below.
+> **Status: v0.1 draft.** These are listed, not decided, except where a question's own section gives an accepted answer. Where another file touches one of them, it states the v0.1 behaviour as a placeholder and points here. Each question has its own issue for comments, linked below.
 
 ## Protocol-level questions
 
@@ -34,9 +34,9 @@ Open:
 - How are new capability types and constraints added without breaking older hosts and apps: a registry, namespaced extensions (for example `x-vendor-…`), or revisions of this specification only?
 - How does a host say which optional fields of a capability it supports, beyond the profile list?
 
-#### Proposal (for discussion, not decided)
+#### Decision (accepted, 2027-01-01)
 
-> This is a proposed answer, put forward for comments in issue #5. It changes no other chapter. If it is accepted, its rules move into [02-transport.md](02-transport.md), [03-manifest.md](03-manifest.md), [04-api.md](04-api.md), [07-conformance.md](07-conformance.md) and the schemas.
+> This answer was accepted on 2027-01-01, after comments in issue #5. It changes no other chapter yet: in a follow-up, its rules move into [02-transport.md](02-transport.md), [03-manifest.md](03-manifest.md), [04-api.md](04-api.md), [07-conformance.md](07-conformance.md) and the schemas.
 
 **Summary.** The issue's leaning, made precise: `MAJOR.MINOR` versions; ALPN carries the major version only; host information lists the minor version and, per capability, the optional fields the host supports; vendor extensions use an `x-` prefix and follow the existing "no silent ignoring" rule rather than being ignored.
 
@@ -82,7 +82,7 @@ Host information gains `features`, per capability type, listing the optional con
   - in a response: apps ignore it (§1).
 - **Promotion.** Once two independent implementations use an extension in the same way, it MAY be added to the specification in a minor version, without the `x-` prefix. For the rest of that major version, a host that supported the `x-` name SHOULD accept both names.
 
-**5. What else would change.** The ALPN text in 02 §2.1; `/oml/v1/` paths at 1.0; the meaning of `"oml"` in the manifest; `versions` and `features` in host information and the schemas; the response and error rules of §1 in 04; a check in the conformance suite that a host's `features` match what it accepts.
+**5. What else changes.** The ALPN text in 02 §2.1; `/oml/v1/` paths at 1.0; the meaning of `"oml"` in the manifest; `versions` and `features` in host information and the schemas; the response and error rules of §1 in 04; a check in the conformance suite that a host's `features` match what it accepts.
 
 **Questions for comment.**
 
