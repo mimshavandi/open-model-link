@@ -13,6 +13,8 @@ The JSON Schema is [schemas/manifest.schema.json](../schemas/manifest.schema.jso
 - has a `long-render` whose `for` names an id that is not in the manifest, or names another `long-render`;
 - marks as `required` a capability of a type the host does not know (§3.2).
 
+`oml` is the oldest version of this specification the manifest needs. While this is a draft it is `0.1` exactly. From 1.0 it is the oldest minor version the app needs, for example `"1.2"`, and a host on an older minor version of the same major version treats what it doesn't know by the rules for unknown types and constraints (§3.2, §3.3; [04-api.md §4.10](04-api.md#410-versions-features-and-extensions)).
+
 ```json
 {
   "oml": "0.1",
@@ -67,11 +69,11 @@ v0.1 starts with this taxonomy. Each capability in a manifest has a `type`, an `
 
 `long-render` is different from the others: it names, in `constraints.for`, the ids of other capabilities in the same manifest whose work may run as jobs. `music` work always runs as a job, so a manifest that asks for `music` SHOULD also ask for `long-render` with `music` in its `for` list; a host MAY treat it as implied.
 
-How new types are added (revisions of this specification, a registry, or namespaced extensions) is open ([08-open-questions.md, Q4](08-open-questions.md#q4-versioning-and-capability-negotiation)). As a v0.1 placeholder: a host MUST reject a manifest with an unknown `type` if that capability is `required` (`manifest_invalid`); otherwise it MUST leave that capability out and say so on the approval screen.
+New types come in revisions of this specification, or as vendor extensions named `x-<vendor>-<name>` ([04-api.md §4.10](04-api.md#410-versions-features-and-extensions)). A host MUST reject a manifest with a `type` it doesn't know, extension or not, if that capability is `required` (`manifest_invalid`); otherwise it MUST leave that capability out and say so on the approval screen.
 
 ## 3.3 Constraints
 
-Constraints narrow which models can serve a capability. Every constraint is OPTIONAL in the manifest. As a v0.1 placeholder for [Q4](08-open-questions.md#q4-versioning-and-capability-negotiation): a constraint the host does not understand MUST NOT be treated as met. The capability then matches no model, and the approval screen shows the constraint as "not understood by this host".
+Constraints narrow which models can serve a capability. Every constraint is OPTIONAL in the manifest. A constraint the host does not understand, including a vendor extension (`x-<vendor>-<name>`, [04-api.md §4.10](04-api.md#410-versions-features-and-extensions)), MUST NOT be treated as met. The capability then matches no model, and the approval screen shows the constraint as "not understood by this host".
 
 **Common to every type**
 

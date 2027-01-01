@@ -36,7 +36,7 @@ Open:
 
 #### Decision (accepted, 2027-01-01)
 
-> This answer was accepted on 2027-01-01, after comments in issue #5. It changes no other chapter yet: in a follow-up, its rules move into [02-transport.md](02-transport.md), [03-manifest.md](03-manifest.md), [04-api.md](04-api.md), [07-conformance.md](07-conformance.md) and the schemas.
+> This answer was accepted on 2027-01-01, after comments in issue #5. Its rules are now in [04-api.md §4.10](04-api.md#410-versions-features-and-extensions) and §4.1 and §4.3, [02-transport.md §2.1](02-transport.md#21-iroh-over-quic), [03-manifest.md §3.1–3.3](03-manifest.md#31-what-the-manifest-is), [07-conformance.md §7.1](07-conformance.md#71-profiles) and the schemas; where this section and those chapters differ, the chapters apply. The questions for comment below stay open.
 
 **Summary.** The issue's leaning, made precise: `MAJOR.MINOR` versions; ALPN carries the major version only; host information lists the minor version and, per capability, the optional fields the host supports; vendor extensions use an `x-` prefix and follow the existing "no silent ignoring" rule rather than being ignored.
 

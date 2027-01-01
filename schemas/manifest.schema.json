@@ -14,7 +14,7 @@
   "properties": {
     "oml": {
       "const": "0.1",
-      "description": "Draft version of the manifest format."
+      "description": "The oldest version of this specification the manifest needs: 0.1 exactly for this draft; from 1.0 the oldest minor version, for example 1.2 (spec/03-manifest.md \u00a73.1, spec/04-api.md \u00a74.10)."
     },
     "app": {
       "type": "object",

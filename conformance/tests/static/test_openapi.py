@@ -147,6 +147,11 @@ def test_spec_error_example():
     assert_valid_component("ErrorResponse", _find("04-api.md", {"error"}))
 
 
+def test_spec_host_info_example():
+    """spec/04-api.md §4.3 example matches HostInfo."""
+    assert_valid_component("HostInfo", _find("04-api.md", {"versions", "features"}))
+
+
 def test_spec_job_request_example():
     """spec/05-jobs-and-queue.md §5.2.1 example matches JobRequest."""
     assert_valid_component("JobRequest", _find("05-jobs-and-queue.md", {"capability", "kind", "segments"}))
