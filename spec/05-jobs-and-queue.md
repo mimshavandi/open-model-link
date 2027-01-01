@@ -147,7 +147,9 @@ A phone app is often not running when a long job ends. The **wake hook** lets a 
   ```
 
   and removes it with `DELETE /oml/v0/grant/wake`. Both answer `204`. Without the hook in the grant, both are `outside_grant`, with `param` `wake`.
-- The token is chosen by the app: at least 128 random bits, unique to this grant, 22 to 128 characters from `A-Z a-z 0-9 _ -`. It lets the wake server find the device, and says nothing about the host or the person. A token that breaks these rules is `invalid_request`.
+- **The app** chooses the token. It MUST hold at least 128 random bits and MUST be unique to this grant. It lets the wake server find the device, and says nothing about the host or the person.
+- **The host** checks only its form: 22 to 128 characters from `A-Z a-z 0-9 _ -`. A token of another form is `invalid_request`. The host can't check how random it is.
+- **The token is a bearer value with no expiry.** Whoever holds it can ask the wake server to wake that device, until the app replaces or removes it. An app SHOULD set a new token after each wake-up it receives, and a wake server SHOULD rate-limit wake-ups per token.
 - A job asks for a wake-up with `options.wake: true` (§5.2.1). Until the app has set a token, nothing is sent.
 
 **What a wake-up contains.** The host sends `POST` to the wake server's URL with exactly this body, `Content-Type: application/json`:
@@ -169,6 +171,6 @@ No job id, no status, no title, no counts and no content. The app learns everyth
 - `https` only, with the certificate checked; no redirects followed;
 - the URL's host MUST resolve only to public addresses, never to loopback, private, unique local or link-local addresses or the host's own, checked when connecting, so that the hook can't be used to reach devices on the person's network;
 - the fixed body above, a short timeout, at most 3 attempts with backoff, and the response body ignored;
-- through the same proxy the host uses for its other outbound requests, if the person set one.
+- through the same proxy the host uses for its other outbound requests, if the person set one. The host still checks the address before sending: it resolves the URL's host itself and MUST NOT send if any address is not public, or if the URL's host is an address that is not public. The proxy makes the final connection, so a person who sets a proxy trusts it, as for their other requests, not to connect elsewhere.
 
 **What it costs privacy.** The wake server learns the host's public address and roughly when work for the app changed state, never what the work was ([06-security-and-privacy.md §6.8](06-security-and-privacy.md#68-network-exposure-and-tracking)). That is why the hook is optional, off by default, shown at approval, and delayed and joined as above.

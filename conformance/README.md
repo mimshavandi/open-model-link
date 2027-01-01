@@ -202,6 +202,7 @@ Profiles and requirements from [spec/07-conformance.md](../spec/07-conformance.m
 | The manifest example in the spec passes every check | 03 §3.1 |
 | Pairing test vectors ([fixtures/vectors/pairing.json](fixtures/vectors/pairing.json)) recomputed from their inputs: the JCS form, `manifest_digest`, the proof and the check phrase; valid offers parsed to their fields and invalid ones refused | 01 §1.2, §1.3, §1.5 |
 | `openapi.yaml` parses as OpenAPI 3.1; component schemas are valid JSON Schema 2020-12; every `$ref` resolves; every operation has an `operationId` and an error response | 04 |
+| Every path in `openapi.yaml` is in the method and path table | 04 §4.1 |
 | Schema examples in `openapi.yaml` validate | – |
 | JSON examples in the spec text match the schemas: capabilities (04 §4.2), error (04 §4.9), job request (05 §5.2.1), job (05 §5.2.2), queue (05 §5.3), wake token and wake-up (05 §5.5), client grant and pairing with a code (09 §9.4.2, §9.5) | 04, 05, 09 |
 | `ErrorBody.type` lists exactly the error types of the §4.9 table | 04 §4.9 |
