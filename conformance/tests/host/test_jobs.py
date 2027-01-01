@@ -1,12 +1,15 @@
 """Jobs profile, conformance/plans/jobs.md: creating a job, states and progress,
 events, cancel, results and deletion, the user's actions on the host, asking
-for each job, and saved segments across a restart (spec/05-jobs-and-queue.md
-§5.2, §5.4).
+for each job, saved segments across a restart, `max_job_hours`, and jobs
+held back by the host's state: time windows, battery power and a busy host
+(spec/05-jobs-and-queue.md §5.2, §5.4).
 
-Chat jobs only, from the fixture's optional `jobs` and `jobs-ask` roles. Tests
-that need a job to wait, or someone on the host to act, use the optional
-`job-hold`, `job-user`, `job-approval` and `restart` test-mode controls, and
-skip without them. Numbers in the docstrings are the plan's test numbers.
+Chat jobs only, from the fixture's optional `jobs`, `jobs-ask`, `jobs-idle`,
+`jobs-window` and `jobs-battery` roles. Tests that need a job to wait,
+someone on the host to act, or a host state, use the optional test-mode
+controls (`job-hold`, `job-user`, `job-approval`, `restart`, `job-estimate`,
+`job-window`, `power`, `host-busy`), and skip without them. Numbers in the
+docstrings are the plan's test numbers.
 """
 
 from __future__ import annotations
@@ -18,7 +21,16 @@ import pytest
 
 from oml_conformance import sse
 from oml_conformance.client import assert_error, assert_json_content_type
-from oml_conformance.controls import JOB_APPROVAL, JOB_HOLD, JOB_USER, RESTART
+from oml_conformance.controls import (
+    HOST_BUSY,
+    JOB_APPROVAL,
+    JOB_ESTIMATE,
+    JOB_HOLD,
+    JOB_USER,
+    JOB_WINDOW,
+    POWER,
+    RESTART,
+)
 from oml_conformance.schemas import assert_valid_component, assert_valid_response
 from oml_conformance.testing import Background
 
@@ -221,6 +233,29 @@ def test_too_many_jobs_is_queue_full(jobs, jobs_grant, job_cap, held_jobs, made)
     assert_error(jobs.post(JOBS, job_body(job_cap, 1)), "queue_full")
 
 
+@pytest.fixture
+def job_estimate(controls):
+    _needs(controls, JOB_ESTIMATE, "the host's estimate of a job's length can't be set")
+    yield controls
+    controls.set_job_estimate(None)
+
+
+def test_too_long_job_is_outside_grant(jobs, jobs_grant, job_cap, job_estimate, made):
+    """23: over max_job_hours, by the host's estimate of the job's length, the
+    job can never run as it is: outside_grant, with oml.limit max_job_hours and
+    param segments, and no job created (05 §5.4, §5.2.1). The same job with an
+    estimate within the limit is accepted, so the refusal comes from the
+    estimate."""
+    limit = jobs_grant.limits["max_job_hours"]
+    job_estimate.set_job_estimate(limit + 1)
+    before = job_ids(jobs)
+    err = assert_error(jobs.post(JOBS, job_body(job_cap, 1)), "outside_grant", param="segments")
+    assert (err.get("oml") or {}).get("limit") == "max_job_hours", f"§5.4: oml.limit names the limit, got {err!r}"
+    assert job_ids(jobs) == before, "a refused job must not be created"
+    job_estimate.set_job_estimate(limit / 2)
+    create(jobs, job_body(job_cap, 1), made)
+
+
 def test_background_without_the_grant_is_outside_grant(jobs, jobs_grant):
     """3: options.background where the grant's long-render doesn't allow it is
     outside_grant, with param options.background (05 §5.2.1)."""
@@ -417,13 +452,18 @@ def test_user_pause_resume_and_cancel(jobs, job_cap, held_jobs, job_user, made):
 # --- asking for each job (§5.4 `ask`) -------------------------------------------
 
 
-def _ask_cap(ask_grant) -> str:
-    for c in ask_grant.manifest["capabilities"]:
-        if c["type"] == "long-render" and c["id"] in ask_grant.capabilities:
+def _render_cap(grant, role: str) -> str:
+    """A bound chat capability that the grant's long-render names in `for`."""
+    for c in grant.manifest["capabilities"]:
+        if c["type"] == "long-render" and c["id"] in grant.capabilities:
             for cap in c["constraints"]["for"]:
-                if cap in ask_grant.bound("chat"):
+                if cap in grant.bound("chat"):
                     return cap
-    pytest.skip("the `jobs-ask` role has no long-render for a bound chat capability")
+    pytest.skip(f"the `{role}` role has no long-render for a bound chat capability")
+
+
+def _ask_cap(ask_grant) -> str:
+    return _render_cap(ask_grant, "jobs-ask")
 
 
 def _awaiting(client, job_id: str) -> dict:
@@ -553,3 +593,143 @@ def test_restart_keeps_done_segments(jobs, job_cap, held_jobs, made):
         r = jobs.get(f"{JOBS}/{job['id']}/segments/{key}")
         assert r.status == 200, f"§5.2.2: {key} was done before the restart and keeps its result: {r.describe()}"
         assert r.json() == result, f"§5.2.2: {key}'s result changed after the restart"
+
+
+# --- jobs held back by the host's state (§5.2.2, §5.4) --------------------------
+#
+# A test-mode control sets the host's state; the tests check that the job
+# waits in the stated `paused_reason` without starting, and runs once the
+# state clears. Each control is returned to the host's own state afterwards.
+
+
+@pytest.fixture
+def job_window(controls):
+    _needs(controls, JOB_WINDOW, "a time window can't be opened or closed")
+    yield controls
+    controls.set_job_window(None)
+
+
+@pytest.fixture
+def power(controls):
+    _needs(controls, POWER, "battery power can't be set")
+    yield controls
+    controls.set_power(None)
+
+
+@pytest.fixture
+def host_busy(controls):
+    _needs(controls, HOST_BUSY, "the host can't be made busy")
+    yield controls
+    controls.set_host_busy(None)
+
+
+@pytest.fixture
+def role_jobs(grant_fixture, client_for):
+    """A client for an optional jobs role, its render capability, and cleanup of its jobs."""
+    made: list[tuple] = []
+
+    def get(role: str):
+        if not grant_fixture.has(role):
+            pytest.skip(f"grants fixture has no `{role}` role")
+        client = client_for(role)
+        ids: list[str] = []
+        made.append((client, ids))
+        return client, _render_cap(grant_fixture[role], role), ids
+
+    yield get
+    for client, ids in made:
+        for job_id in ids:
+            client.call("DELETE", f"{JOBS}/{job_id}")
+
+
+def wait_for(client, job_id: str, state: str, reason: str | None, timeout: float = 10.0) -> dict:
+    """Poll the job until it is in that state and paused_reason, or the time is up; return it."""
+    deadline = time.monotonic() + timeout
+    while True:
+        job = get_job(client, job_id)
+        if (job["state"], job.get("paused_reason")) == (state, reason) or time.monotonic() > deadline:
+            return job
+        time.sleep(0.1)
+
+
+def _held(job: dict, reason: str, why: str) -> None:
+    assert (job["state"], job.get("paused_reason")) == ("paused", reason), (
+        f"§5.2.2: {why}, so the job is paused with paused_reason {reason!r}; "
+        f"got {job['state']!r}/{job.get('paused_reason')!r}"
+    )
+    assert job["progress"]["segments_done"] == 0, "a job held back from the start must not have run"
+
+
+@pytest.mark.parametrize("role", ["jobs-idle", "jobs-window"])
+def test_closed_window_holds_the_job(role, role_jobs, job_window, grant_fixture):
+    """24: long_jobs_window (05 §5.4) says when long jobs may run, idle_only or
+    a daily window. While the window is closed, a job is accepted and waits
+    `paused`/`scheduled` ("waiting for the idle or night window the user set",
+    §5.2.2) without starting; once the window opens it runs to completed.
+    Meanwhile a job from `jobs` (any_time), if the fixture has it, isn't held."""
+    client, cap, ids = role_jobs(role)
+    job_window.set_job_window(False)
+    job = create(client, job_body(cap, 1), ids)
+    _held(wait_for(client, job["id"], "paused", "scheduled"), "scheduled", "the window is closed")
+    if grant_fixture.has("jobs"):
+        any_time, any_cap, any_ids = role_jobs("jobs")
+        other = create(any_time, job_body(any_cap, 1), any_ids)
+        assert wait_ended(any_time, other["id"])["state"] == "completed", "an any_time job doesn't wait for a window"
+        _held(get_job(client, job["id"]), "scheduled", "the window is still closed")
+    job_window.set_job_window(True)
+    assert wait_ended(client, job["id"])["state"] == "completed", "once the window opens, the job runs"
+
+
+def test_on_battery_holds_the_job(role_jobs, power, grant_fixture):
+    """25: with run_on_battery false (05 §5.4), the app's long jobs don't run on
+    battery power. A job sent on battery is accepted and waits
+    `paused`/`on_battery` (§5.2.2) without starting; on mains it runs to
+    completed. Meanwhile a job from `jobs` (run_on_battery true), if the
+    fixture has it, runs on battery."""
+    client, cap, ids = role_jobs("jobs-battery")
+    power.set_power(True)
+    job = create(client, job_body(cap, 1), ids)
+    _held(wait_for(client, job["id"], "paused", "on_battery"), "on_battery", "the host is on battery")
+    if grant_fixture.has("jobs"):
+        allowed, allowed_cap, allowed_ids = role_jobs("jobs")
+        other = create(allowed, job_body(allowed_cap, 1), allowed_ids)
+        assert wait_ended(allowed, other["id"])["state"] == "completed", "a job with run_on_battery true runs on battery"
+    power.set_power(False)
+    assert wait_ended(client, job["id"])["state"] == "completed", "on mains, the job runs"
+
+
+def test_going_on_battery_pauses_a_job_under_way(role_jobs, power, held_jobs):
+    """26: with run_on_battery false (05 §5.4), a job already under way when
+    the host goes on battery starts no further segment: it is
+    `paused`/`on_battery` (§5.2.2), and its done segment keeps its result. On
+    mains it runs to completed."""
+    client, cap, ids = role_jobs("jobs-battery")
+    power.set_power(False)
+    job = create(client, job_body(cap, 2), ids)
+    held_jobs.step_job(job["id"])
+    job = get_job(client, job["id"])
+    assert job["progress"]["segments_done"] == 1 and job["state"] not in ENDED, job
+    power.set_power(True)
+    job = wait_for(client, job["id"], "paused", "on_battery")
+    assert (job["state"], job.get("paused_reason")) == ("paused", "on_battery"), job
+    held_jobs.release_jobs()
+    time.sleep(0.5)  # give a host that wrongly goes on a moment to do so
+    job = get_job(client, job["id"])
+    assert (job["state"], job.get("paused_reason")) == ("paused", "on_battery"), job
+    assert job["progress"]["segments_done"] == 1, "on battery, no further segment may run"
+    assert client.get(f"{JOBS}/{job['id']}/segments/part-0").status == 200, "a done segment keeps its result"
+    power.set_power(False)
+    assert wait_ended(client, job["id"])["state"] == "completed", "on mains, the job runs"
+
+
+def test_busy_host_pauses_jobs(jobs, job_cap, host_busy, made):
+    """27: a host that pauses long jobs because it is busy shows them
+    `paused`/`host_busy` (§5.2.2); they don't start, and run once it is free.
+    The host-busy control makes the host pause long jobs, so this checks how
+    the state is shown, not when a host chooses to pause (05 §5.1 leaves that
+    to it)."""
+    host_busy.set_host_busy(True)
+    job = create(jobs, job_body(job_cap, 1), made)
+    _held(wait_for(jobs, job["id"], "paused", "host_busy"), "host_busy", "the host is busy")
+    host_busy.set_host_busy(False)
+    assert wait_ended(jobs, job["id"])["state"] == "completed", "once the host is free, the job runs"

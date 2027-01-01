@@ -1,0 +1,6 @@
+# Written by build.sh: the library for each platform and the generated Swift file.
+/build
+/Sources/OpenModelLink/Generated
+/.build
+/.swiftpm
+xcuserdata/

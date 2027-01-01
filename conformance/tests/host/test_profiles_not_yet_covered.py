@@ -1,8 +1,8 @@
 """Audio, Jobs and Media profiles (spec/07-conformance.md §7.1).
 
-Jobs checks are in test_jobs.py (conformance/plans/jobs.md). What
-the later steps add, and the Audio and Media profiles, are skeletons here,
-skipped with "not yet covered", so that the gaps show in every run.
+Jobs checks are in test_jobs.py (conformance/plans/jobs.md). The Audio and
+Media profiles are skeletons here, skipped with "not yet covered", so that
+the gaps show in every run.
 """
 
 from __future__ import annotations
@@ -26,17 +26,6 @@ def test_list_jobs(primary):
 def test_unknown_job_is_job_not_found(primary):
     """spec/04-api.md §4.9: job_not_found for no such job for this grant."""
     assert_error(primary.get("/oml/v0/jobs/oml-conformance-no-such-job"), "job_not_found")
-
-
-@pytest.mark.profile("jobs")
-@pytest.mark.parametrize(
-    "what",
-    [
-        "per-app limit max_job_hours (§5.4)",
-    ],
-)
-def test_jobs_skeleton(what):
-    pytest.skip(f"{NOT_YET}: {what}")
 
 
 @pytest.mark.profile("audio")

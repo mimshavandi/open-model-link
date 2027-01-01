@@ -1,0 +1,26 @@
+[package]
+name = "oml-transport"
+description = "Open Model Link transport: an iroh endpoint with the outside services off, and one HTTP/1.1 exchange per QUIC stream."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytes.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+iroh.workspace = true
+oml-proto = { path = "../oml-proto" }
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[lints]
+workspace = true

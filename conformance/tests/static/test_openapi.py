@@ -162,6 +162,27 @@ def test_spec_queue_example():
     assert_valid_component("QueueState", _find("05-jobs-and-queue.md", {"items", "host_state"}))
 
 
+def test_spec_client_grant_example():
+    """spec/09-compatibility-profile.md §9.5 example matches ClientGrant."""
+    assert_valid_component("ClientGrant", _find("09-compatibility-profile.md", {"grant_id", "client"}))
+
+
+def test_spec_compat_pair_examples():
+    """spec/09-compatibility-profile.md §9.4.2 examples match the pairing schemas."""
+    assert_valid_component("CompatPairRequest", _find("09-compatibility-profile.md", {"name", "capabilities"}))
+    assert_valid_component("CompatPairStarted", _find("09-compatibility-profile.md", {"pairing_id", "user_code"}))
+
+
+def test_spec_compat_pair_state_table():
+    """spec/09-compatibility-profile.md §9.4.2 poll answers match CompatPairState."""
+    text = (SPEC_DIR / "09-compatibility-profile.md").read_text(encoding="utf-8")
+    rows = re.findall(r"^\s*\| [a-z]+ \| `(\{.*\})` \|$", text, flags=re.M)
+    assert len(rows) == 4, rows
+    for row in rows:
+        body = json.loads(row.replace("omlk_…", "omlk_" + "A" * 43))
+        assert_valid_component("CompatPairState", body)
+
+
 def _error_table() -> dict[str, int]:
     text = (SPEC_DIR / "04-api.md").read_text(encoding="utf-8")
     section = text.split("## 4.9 Errors", 1)[1]
